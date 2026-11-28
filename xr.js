@@ -137,6 +137,7 @@
   function run(settings, onDone, onError) { const audio = makeAudio(settings.audio !== false); return start(new VF.Session(settings), audio, onDone, onError); }
   function calibrate(onDone, onError) { return start(new VF.Calibration(), makeAudio(true), onDone, onError); }
 
+  const HOLD_EXIT = 2000;
   async function start(sess, audio, onDone, onError) {
     let xr;
     try {
@@ -202,9 +203,12 @@
       let lastT = 0, lastPerf = performance.now(), frameNo = 0;
       const now = () => lastT + (performance.now() - lastPerf);   // press time on the frame clock
       const buzz = (src) => { try { const h = src && src.gamepad && src.gamepad.hapticActuators; if (h && h[0]) h[0].pulse(0.4, 30); } catch (e) { /* no haptics */ } };
-      xr.addEventListener('selectstart', (ev) => { sess.press(now()); buzz(ev.inputSource); audio.tick(); });
+      let holdT = null, sqT = null;   // trigger or grip held for HOLD_EXIT ms ends the session; a short grip is the pause/confirm tap
+      xr.addEventListener('selectstart', (ev) => { holdT = now(); sess.press(now()); buzz(ev.inputSource); audio.tick(); });
+      xr.addEventListener('selectend', () => { holdT = null; });
       let prevQ = null, prevT = 0;
-      xr.addEventListener('squeezestart', () => sess.squeeze(now()));
+      xr.addEventListener('squeezestart', () => { sqT = now(); });
+      xr.addEventListener('squeezeend', () => { if (sqT !== null) { sqT = null; sess.squeeze(now()); } });
       xr.addEventListener('visibilitychange', () => sess.setVisible(xr.visibilityState === 'visible', now()));
       xr.addEventListener('end', finish);
 
@@ -212,6 +216,7 @@
         if (finished) return;
         try {
           lastT = t; lastPerf = performance.now(); frameNo++;
+          if ((holdT !== null && t - holdT > HOLD_EXIT) || (sqT !== null && t - sqT > HOLD_EXIT)) { info.exitedEarly = true; xr.end(); return; }
           const pose = frame.getViewerPose(space);
           if (world) {   // head angular speed, deg/s, from the change in orientation since the last frame
             const hp = frame.getViewerPose(world), q = hp && hp.transform && hp.transform.orientation;

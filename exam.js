@@ -380,7 +380,7 @@
     test_R: 'Right eye test. Keep looking at the orange dot. Press the trigger to start.',
     test_L: 'Left eye test. Keep looking at the orange dot. Press the trigger to start.',
     finished: 'All done. You can take the headset off.',
-    paused: 'Paused. Press the grip button to resume.',
+    paused: 'Paused. Press the grip button to resume, or hold it for two seconds to end the test.',
     cal_1: 'Display check, one of three. Choose the tile where the top and bottom look equally bright. Trigger moves to the next tile. Grip confirms.',
     cal_2: 'Display check, two of three.',
     cal_3: 'Display check, three of three.',
@@ -393,7 +393,7 @@
       this.stages = [];
       const msg = (text, key) => this.stages.push({ type: 'msg', text, sayKey: key, say: SPEECH[key] });
       const test = (eye, practiceRun) => this.stages.push({ type: 'test', test: new EyeTest(Object.assign({}, s, { eye, practiceRun, pattern: practiceRun ? '30-2' : s.pattern, priorMap: s.priorMaps ? s.priorMaps[eye] : null, priorSource: s.priorSources ? s.priorSources[eye] : null, seed: s.seed === undefined ? undefined : s.seed + this.stages.length })) });
-      msg('Home visual field test\nUncalibrated. Not a medical device.\n\nHeadset brightness at MAXIMUM. Dark, quiet room.\nKeep both eyes open. Look at the orange dot the whole time.\nPress the trigger (or pinch) whenever you see a flash anywhere.\nYou will miss many flashes. That is expected.\nGrip button pauses.\n\nPress trigger to continue.', 'intro');
+      msg('Home visual field test\nUncalibrated. Not a medical device.\n\nHeadset brightness at MAXIMUM. Dark, quiet room.\nKeep both eyes open. Look at the orange dot the whole time.\nPress the trigger (or pinch) whenever you see a flash anywhere.\nYou will miss many flashes. That is expected.\nGrip button pauses. Hold trigger or grip 2 seconds to exit at any time.\n\nPress trigger to continue.', 'intro');
       this.eyes.forEach((eye, i) => {
         if (i > 0) msg('Rest. Close your eyes for a minute.\n\nPress trigger when ready for the ' + EYE_NAME[eye] + ' eye.', 'rest_' + eye);
         if (i === 0 && s.practice) {
@@ -421,7 +421,7 @@
       }
       const out = st.test.frame(t);
       if (out.done) { this._advance(t); return this.frame(t); }
-      if (this.userPaused || this.hidden) { out.message = 'Paused (' + Math.round(100 * st.test.progress) + '% done).\n\nGrip button to resume.'; out.say = SPEECH.paused; out.sayKey = 'paused'; out.fixation = false; }
+      if (this.userPaused || this.hidden) { out.message = 'Paused (' + Math.round(100 * st.test.progress) + '% done).\n\nGrip button to resume.\nHold grip or trigger 2 seconds to end the test.'; out.say = SPEECH.paused; out.sayKey = 'paused'; out.fixation = false; }
       else out.message = null;
       return out;
     }

@@ -33,12 +33,13 @@ let lastId, pressAt = null, n = 0, glErr = 0, stimPix = 0, otherEyePix = 0;
 function observer(s) {
   const o = VFXR.lastOut; n++;
   if (!o) return;
-  if (o.calib) { if (n % 20 === 0) s.dispatchEvent(new Event(n % 60 === 0 ? 'squeezestart' : 'selectstart')); return; }
-  if (o.message) { if (n % 30 === 0) s.dispatchEvent(new Event(o.message.startsWith('Paused') ? 'squeezestart' : 'selectstart')); return; }
-  if (n === 2000) s.dispatchEvent(new Event('squeezestart'));
+  if (o.calib) { if (n % 20 === 0) s.dispatchEvent(new Event(n % 60 === 0 ? 'squeezestart' : 'selectstart')); s.dispatchEvent(new Event(n % 60 === 0 ? 'squeezeend' : 'selectend')); return; }
+  if (o.message) { if (n % 30 === 0) s.dispatchEvent(new Event(o.message.startsWith('Paused') ? 'squeezestart' : 'selectstart')); s.dispatchEvent(new Event(o.message.startsWith('Paused') ? 'squeezeend' : 'selectend')); return; }
+  if (n === 2000) { s.dispatchEvent(new Event('squeezestart')); s.dispatchEvent(new Event('squeezeend')); }
+  if (n === 1200 && location.hash.includes('exit')) s.dispatchEvent(new Event('squeezestart'));   // held: must end the session
   if (n === 3000) { s.visibilityState = 'hidden'; s.dispatchEvent(new Event('visibilitychange')); s.visibilityState = 'visible'; s.dispatchEvent(new Event('visibilitychange')); }
   if (o.trialId !== undefined && o.trialId !== lastId) { lastId = o.trialId; pressAt = o.stim && o.stim.x < 0 && !VF.inBlindSpot(o.stim.x, o.stim.y, o.eye) ? s.t + 400 : null; }
-  if (pressAt !== null && s.t >= pressAt) { pressAt = null; s.dispatchEvent(new Event('selectstart')); }
+  if (pressAt !== null && s.t >= pressAt) { pressAt = null; s.dispatchEvent(new Event('selectstart')); s.dispatchEvent(new Event('selectend')); }
 }
 // Pixel check on the first stimulus frames: stimulus only in the tested eye's half, and centred where the projection says.
 let checks = 0, maxPosErr = 0, wrongEye = 0, noStim = 0, dimSeen = 0;

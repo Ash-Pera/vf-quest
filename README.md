@@ -17,7 +17,7 @@ Quest browser, or with developer mode on:
     python3 -m http.server 8080        # in this folder
     adb reverse tcp:8080 tcp:8080      # then open http://localhost:8080 in the Quest browser
 
-Trigger or pinch = "seen". Grip = pause/resume. Headset brightness at maximum every time.
+Trigger or pinch = "seen". Grip = pause/resume. Hold trigger, pinch or grip for 2 seconds = exit (a partial test is kept, marked incomplete). Headset brightness at maximum every time.
 
 ## Tests
 
