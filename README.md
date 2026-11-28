@@ -43,3 +43,7 @@ projected position. Run it in headless Chrome with `--enable-unsafe-swiftshader 
 
 Peak luminance and tone mapping, sRGB handling of the XR framebuffer, whether `fixedFoveation = 0` is honoured,
 and per-eye frustum limits (the results page reports what the headset declared).
+
+## Licence
+
+Apache-2.0, see `LICENSE`.
