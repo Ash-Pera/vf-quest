@@ -1,0 +1,69 @@
+<!DOCTYPE html><meta charset="utf-8"><title>mock XR run</title>
+<pre id="out">running</pre>
+<script src="../exam.js"></script>
+<script>
+// Fake navigator.xr: stereo views with canted rotation and asymmetric frusta, driven by rAF on a warped clock.
+'use strict';
+const SPEED = 150;   // virtual ms per real frame
+function persp(l, r, u, d) { const n = 0.1, f = 100, L = -n * Math.tan(l), R = n * Math.tan(r), T = n * Math.tan(u), B = -n * Math.tan(d);
+  return new Float32Array([2 * n / (R - L), 0, 0, 0, 0, 2 * n / (T - B), 0, 0, (R + L) / (R - L), (T + B) / (T - B), -(f + n) / (f - n), -1, 0, 0, -2 * f * n / (f - n), 0]); }
+function viewMat(yaw, tx) { const c = Math.cos(yaw), s = Math.sin(yaw); return new Float32Array([c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0, tx, 0, 0, 1]); }
+const rad = d => d * Math.PI / 180;
+const views = [
+  { eye: 'left', projectionMatrix: persp(rad(54), rad(40), rad(44), rad(55)), transform: { inverse: { matrix: viewMat(rad(2), 0.032) } } },
+  { eye: 'right', projectionMatrix: persp(rad(40), rad(54), rad(44), rad(55)), transform: { inverse: { matrix: viewMat(rad(-2), -0.032) } } },
+];
+class FakeSession extends EventTarget {
+  constructor() { super(); this.visibilityState = 'visible'; this.t = 0; this.ended = false; }
+  updateRenderState(s) { this.layer = s.baseLayer; }
+  async requestReferenceSpace() { return {}; }
+  requestAnimationFrame(cb) { setTimeout(() => { if (this.ended) return; this.t += SPEED; observer(this); cb(this.t, { getViewerPose: () => ({ views }) }); pixelCheck(this); }, 1); }
+  async end() { this.ended = true; this.dispatchEvent(new Event('end')); }
+}
+window.XRWebGLLayer = class { constructor(s, gl) { this.gl = gl; this.framebuffer = null; this.fixedFoveation = 1; gl.canvas.width = 2048; gl.canvas.height = 1024; }
+  static getNativeFramebufferScaleFactor() { return 1.2; }
+  getViewport(v) { return { x: v.eye === 'left' ? 0 : 1024, y: 0, width: 1024, height: 1024 }; } };
+WebGL2RenderingContext.prototype.makeXRCompatible = async () => {};   // the real one waits for an XR device
+Object.defineProperty(navigator, 'xr', { value: { isSessionSupported: async () => true, requestSession: async () => (window.fake = new FakeSession()) }, configurable: true });
+// Observer: right hemianopia; presses through prompts; one pause/resume and one visibility blip.
+let lastId, pressAt = null, n = 0, glErr = 0, stimPix = 0, otherEyePix = 0;
+function observer(s) {
+  const o = VFXR.lastOut; n++;
+  if (!o) return;
+  if (o.message) { if (n % 30 === 0) s.dispatchEvent(new Event(o.message.startsWith('Paused') ? 'squeezestart' : 'selectstart')); return; }
+  if (n === 2000) s.dispatchEvent(new Event('squeezestart'));
+  if (n === 3000) { s.visibilityState = 'hidden'; s.dispatchEvent(new Event('visibilitychange')); s.visibilityState = 'visible'; s.dispatchEvent(new Event('visibilitychange')); }
+  if (o.trialId !== undefined && o.trialId !== lastId) { lastId = o.trialId; pressAt = o.stim && o.stim.x < 0 && !VF.inBlindSpot(o.stim.x, o.stim.y, o.eye) ? s.t + 400 : null; }
+  if (pressAt !== null && s.t >= pressAt) { pressAt = null; s.dispatchEvent(new Event('selectstart')); }
+}
+// Pixel check on the first stimulus frames: stimulus only in the tested eye's half, and centred where the projection says.
+let checks = 0, maxPosErr = 0, wrongEye = 0, noStim = 0, dimSeen = 0;
+function pixelCheck(s) {
+  const o = VFXR.lastOut;
+  if (!o || !o.stim || o.message || !s.layer || (checks >= 40 && !(o.stim.db >= 36 && dimSeen < 5))) return;
+  const gl = s.layer.gl, buf = new Uint8Array(2048 * 1024 * 4);
+  gl.readPixels(0, 0, 2048, 1024, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  glErr += gl.getError() !== 0;
+  const bg = buf[4 * (5 * 2048 + 5)];
+  let sx = 0, sy = 0, k = 0, other = 0; const testedLeft = o.eye === 'L';
+  for (let y = 0; y < 1024; y++) for (let x = 0; x < 2048; x++) {
+    const i = 4 * (y * 2048 + x); if (buf[i] === bg && buf[i + 1] === bg) continue;
+    const grey = buf[i] === buf[i + 1] && buf[i + 1] === buf[i + 2];
+    if ((x < 1024) !== testedLeft) other++; else if (grey) { sx += x; sy += y; k++; }
+  }
+  checks++; if (other) wrongEye++; if (!k) { noStim++; return; }
+  if (o.stim.db >= 36) dimSeen++;
+  const v = views[testedLeft ? 0 : 1], P = v.projectionMatrix, m = v.transform.inverse.matrix, d = VFXR.dirOf(o.stim.x, o.stim.y);
+  const e = [m[0] * d[0] + m[4] * d[1] + m[8] * d[2], m[1] * d[0] + m[5] * d[1] + m[9] * d[2], m[2] * d[0] + m[6] * d[1] + m[10] * d[2]];
+  const w = -e[2], ex = ((P[0] * e[0] + P[8] * e[2]) / w * 0.5 + 0.5) * 1024 + (testedLeft ? 0 : 1024), ey = ((P[5] * e[1] + P[9] * e[2]) / w * 0.5 + 0.5) * 1024;
+  maxPosErr = Math.max(maxPosErr, Math.hypot(sx / k - ex - 0.5 + 1, sy / k - ey - 0.5 + 1) - 1.414);
+}
+</script>
+<script src="../xr.js"></script>
+<script>
+VFXR.run({ pattern: '30-2', fast: true, practice: true, seed: 3 }, (results, info) => {
+  const sum = results.map(r => ({ eye: r.eye, complete: r.complete, pres: r.presentations, floor: r.nFloor, ms: r.meanSensitivity, bs: r.blindSpot, rel: r.reliability,
+    rightFloor: r.points.filter(p => p.x > 0 && p.flag === 'floor').length, leftFloor: r.points.filter(p => p.x < 0 && p.flag === 'floor').length }));
+  document.getElementById('out').textContent = 'MOCKDONE ' + JSON.stringify({ sum, info, glErr, checks, wrongEye, noStim, dimSeen, maxPosErrPx: +maxPosErr.toFixed(2) }, null, 1);
+}, e => { document.getElementById('out').textContent = 'MOCKERROR ' + (e.stack || e); });
+</script>

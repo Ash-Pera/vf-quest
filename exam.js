@@ -1,0 +1,344 @@
+// Home VR perimetry: exam engine. Pure JS, no DOM. Browser global `VF`, or require() in Node.
+// Coordinates: degrees, visual-field convention, +x = right visual field, +y = up.
+'use strict';
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.VF = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+
+  const BG_CD = 10;            // background, cd/m2 (31.5 asb, as Humphrey)
+  const DB_MAX = 40;           // dimmest presented level and top of threshold domain
+  const NEIGHBOUR_DEG = 6.01;
+  const GOLDMANN = { III: 0.43, V: 1.72 };  // diameter, degrees
+
+  const DEFAULTS = {
+    pattern: '30-2', size: 'III', fast: false, peak: 100,
+    stimMs: 200, respMin: 180, respMax: 1500, gapMin: 300, gapMax: 900,
+    zSigma: 1, zFp: 0.03, zFn: 0.03,
+    sdStop: 1.5, maxN: 8, fastSdStop: 2.5, fastMaxN: 5,
+    priorW: 0.6, seedSd: 5, nbrSd: 3.5,
+    rateFL: 0.05, rateFP: 0.04, rateFN: 0.04, rateBS: 0.35,
+    fnOffset: 9, fnMinEst: 25,
+    fixBinocular: false, fixLarge: false, practice: true,
+  };
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      let t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+
+  function Phi(z) {  // standard normal CDF (Abramowitz-Stegun 7.1.26)
+    const x = Math.abs(z) / Math.SQRT2;
+    const t = 1 / (1 + 0.3275911 * x);
+    const e = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+    return z >= 0 ? 0.5 * (1 + e) : 0.5 * (1 - e);
+  }
+
+  // ---- luminance / dB ----
+  // Humphrey: dB = 10 log10(10000 / dL_asb), dL_asb = pi * dL_cd.
+  function dbToDeltaCd(db) { return 10000 / (Math.PI * Math.pow(10, db / 10)); }
+  function deltaCdToDb(d) { return 10 * Math.log10(10000 / (Math.PI * d)); }
+  function brightestDb(peak) { return deltaCdToDb(peak - BG_CD); }
+  function floorDb(peak) { return Math.ceil(brightestDb(peak) - 1e-9); }
+  function srgbEncode(l) { return l <= 0.0031308 ? 12.92 * l : 1.055 * Math.pow(l, 1 / 2.4) - 0.055; }
+  function srgbDecode(v) { return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+
+  // ---- grids (defined for the right eye; left eye is the mirror image) ----
+  function symRow(y, n) { const r = []; for (let i = 0; i < n; i++) r.push({ x: -3 * (n - 1) + 6 * i, y }); return r; }
+  function grid(pattern, eye) {
+    let pts = [];
+    if (pattern === '30-2') {
+      [4, 6, 8, 10, 10, 10, 10, 8, 6, 4].forEach((n, i) => pts.push(...symRow(27 - 6 * i, n)));
+    } else if (pattern === '24-2') {
+      [4, 6, 8, 8, 8, 8, 6, 4].forEach((n, i) => pts.push(...symRow(21 - 6 * i, n)));
+      pts.push({ x: -27, y: 3 }, { x: -27, y: -3 });   // nasal extras (right eye: left field)
+    } else throw new Error('unknown pattern ' + pattern);
+    if (eye === 'L') pts = pts.map(p => ({ x: -p.x, y: p.y }));
+    return pts;
+  }
+  const PRACTICE = [[9, 9], [-9, -9], [-9, 9], [9, -9], [3, -15], [-3, 15], [-21, 3], [21, 9], [-15, -15], [3, 3]];
+  function blindSpotNominal(eye) { return { x: eye === 'R' ? 15 : -15, y: -1.5 }; }
+  function hill(x, y) { return 33 - 0.3 * Math.hypot(x, y); }
+
+  // ---- ZEST ----
+  class Zest {
+    constructor(mu, sd, o) {
+      this.o = o; this.n = 0; this.missLo = 0; this.hitHi = 0; this.done = false; this.flag = '';
+      const p = this.p = new Float64Array(DB_MAX + 1);
+      let g = 0;
+      for (let t = 0; t <= DB_MAX; t++) { p[t] = Math.exp(-0.5 * ((t - mu) / sd) ** 2); g += p[t]; }
+      for (let t = 0; t <= DB_MAX; t++) p[t] = o.priorW * p[t] / g + (1 - o.priorW) / (DB_MAX + 1);
+      this._stats();
+    }
+    _stats() {
+      let s = 0, m = 0, v = 0;
+      for (let t = 0; t <= DB_MAX; t++) s += this.p[t];
+      for (let t = 0; t <= DB_MAX; t++) { this.p[t] /= s; m += t * this.p[t]; }
+      for (let t = 0; t <= DB_MAX; t++) v += (t - m) ** 2 * this.p[t];
+      this.mean = m; this.sd = Math.sqrt(v);
+    }
+    next() { return Math.min(this.o.hi, Math.max(this.o.lo, Math.round(this.mean))); }
+    update(s, seen) {
+      const o = this.o;
+      for (let t = 0; t <= DB_MAX; t++) {
+        const ps = o.zFp + (1 - o.zFp - o.zFn) * Phi((t - s) / o.zSigma);
+        this.p[t] *= seen ? ps : 1 - ps;
+      }
+      this._stats(); this.n++;
+      if (!seen && s <= o.lo) this.missLo++;
+      if (seen && s >= o.hi) this.hitHi++;
+      if (this.missLo >= 2) { this.done = true; this.flag = 'floor'; }
+      else if (this.hitHi >= 2) { this.done = true; this.flag = 'ceil'; }
+      else if (this.sd < o.sdStop || this.n >= o.maxN) this.done = true;
+      if (this.done && !this.flag && this.mean < o.lo) this.flag = 'floor';   // estimate below what the display can show
+    }
+  }
+
+  // ---- one eye ----
+  class EyeTest {
+    constructor(opts) {
+      const o = this.o = Object.assign({}, DEFAULTS, opts);
+      if (o.eye !== 'R' && o.eye !== 'L') throw new Error('eye must be R or L');
+      this.rng = o.rng || mulberry32(o.seed === undefined ? (Date.now() & 0x7fffffff) : o.seed);
+      this.sizeDeg = GOLDMANN[o.size];
+      this.bright = brightestDb(o.peak);
+      this.lo = floorDb(o.peak);
+      this.zo = { lo: this.lo, hi: DB_MAX, zSigma: o.zSigma, zFp: o.zFp, zFn: o.zFn, priorW: o.priorW,
+                  sdStop: o.fast ? o.fastSdStop : o.sdStop, maxN: o.fast ? o.fastMaxN : o.maxN };
+      this.practice = !!o.practiceRun;
+      const bs = blindSpotNominal(o.eye);
+      if (this.practice) {
+        this.queue = [];
+        for (const [x, y] of PRACTICE) for (let k = 0; k < 2; k++) this.queue.push({ type: 'practice', x, y, db: 22 });
+        this.queue.push({ type: 'fp' }, { type: 'fp' });
+        for (let i = this.queue.length - 1; i > 0; i--) { const j = Math.floor(this.rng() * (i + 1)); [this.queue[i], this.queue[j]] = [this.queue[j], this.queue[i]]; }
+        this.points = [];
+      } else {
+        this.points = grid(o.pattern, o.eye).map(p => ({
+          x: p.x, y: p.y, z: null, done: false, est: null, sd: null, n: 0, flag: '',
+          eligible: Math.abs(p.x) === 9 && Math.abs(p.y) === 9,
+          nearBlindSpot: p.x === bs.x && Math.abs(p.y) === 3,
+        }));
+      }
+      // blind-spot candidates, nominal first, then by distance
+      const c = [];
+      for (const dx of [0, -2, 2]) for (const dy of [0, -2, 2]) c.push({ x: bs.x + dx, y: bs.y + dy, miss: 0, rejected: false });
+      c.sort((a, b) => Math.hypot(a.x - bs.x, a.y - bs.y) - Math.hypot(b.x - bs.x, b.y - bs.y));
+      this.bs = { state: this.practice ? 'off' : 'search', cand: c, x: null, y: null };
+      this.state = 'idle'; this.trial = null; this.shown = null; this.trialId = 0;
+      this.tNext = 0; this.activeMs = 0; this.tLast = null; this.lastPoint = null;
+      this.c = { fl: 0, flPos: 0, fp: 0, fpPos: 0, fn: 0, fnPos: 0, untimely: 0, trials: 0, zest: 0, practiceSeen: 0, practiceN: 0 };
+      this.rts = []; this.log = []; this.startedAt = null;
+    }
+    get done() { return this.state === 'done'; }
+    _gap() { return this.o.gapMin + this.rng() * (this.o.gapMax - this.o.gapMin); }
+    _window() {
+      if (this.rts.length < 8) return this.o.respMax;
+      const s = this.rts.slice().sort((a, b) => a - b);
+      return Math.min(this.o.respMax, Math.max(800, 2 * s[s.length >> 1]));
+    }
+    _initZest(p) {
+      const nb = this.points.filter(q => q.done && Math.hypot(q.x - p.x, q.y - p.y) <= NEIGHBOUR_DEG);
+      if (nb.length) p.z = new Zest(nb.reduce((a, q) => a + q.est, 0) / nb.length, this.o.nbrSd, this.zo);
+      else p.z = new Zest(hill(p.x, p.y), this.o.seedSd, this.zo);
+    }
+    _pick() {
+      if (this.practice) return this.queue.shift() || null;
+      const open = this.points.filter(p => !p.done);
+      if (!open.length) return null;
+      let el = open.filter(p => p.eligible);
+      if (!el.length) { open.forEach(p => p.eligible = true); el = open; }
+      const r = this.rng(), o = this.o;
+      if (this.bs.state === 'search' && r < o.rateBS) {
+        const c = this.bs.cand.find(k => !k.rejected);
+        if (c) return { type: 'bs', cand: c, x: c.x, y: c.y, db: this.bright };
+      }
+      if (this.bs.state === 'found' && r < o.rateFL) return { type: 'fl', x: this.bs.x, y: this.bs.y, db: this.bright };
+      if (r >= o.rateFL && r < o.rateFL + o.rateFP) return { type: 'fp' };
+      if (r >= o.rateFL + o.rateFP && r < o.rateFL + o.rateFP + o.rateFN) {
+        const f = this.points.filter(p => p.done && p.est >= o.fnMinEst);
+        if (f.length) { const p = f[Math.floor(this.rng() * f.length)]; return { type: 'fn', x: p.x, y: p.y, db: Math.max(this.lo, Math.round(p.est) - o.fnOffset) }; }
+      }
+      let pool = el.length > 1 ? el.filter(p => p !== this.lastPoint) : el;
+      const p = pool[Math.floor(this.rng() * pool.length)];
+      if (!p.z) this._initZest(p);
+      this.lastPoint = p;
+      return { type: 'zest', point: p, x: p.x, y: p.y, db: p.z.next() };
+    }
+    _begin(t) {
+      const tr = this._pick();
+      if (!tr) { this.state = 'done'; this.trial = null; return; }
+      tr.t0 = t; tr.id = ++this.trialId; tr.window = this._window();
+      this.trial = tr; this.state = 'trial';
+      this.shown = tr.type === 'fp' ? null : { x: tr.x, y: tr.y, db: tr.db, sizeDeg: this.sizeDeg, until: t + this.o.stimMs };
+    }
+    _resolve(seen, t) {
+      const tr = this.trial, c = this.c; c.trials++;
+      const rt = seen ? t - tr.t0 : null;
+      if (seen) this.rts.push(rt);
+      if (tr.type === 'zest') {
+        const p = tr.point; p.z.update(tr.db, seen); p.n = p.z.n; c.zest++;
+        if (p.z.done) {
+          p.done = true; p.est = p.z.mean; p.sd = p.z.sd; p.flag = p.z.flag; p.z = null;
+          for (const q of this.points) if (!q.done && Math.hypot(q.x - p.x, q.y - p.y) <= NEIGHBOUR_DEG) q.eligible = true;
+        }
+      } else if (tr.type === 'fp') { c.fp++; if (seen) c.fpPos++; }
+      else if (tr.type === 'fl') { c.fl++; if (seen) c.flPos++; }
+      else if (tr.type === 'fn') { c.fn++; if (!seen) c.fnPos++; }
+      else if (tr.type === 'practice') { c.practiceN++; if (seen) c.practiceSeen++; }
+      else if (tr.type === 'bs') {
+        const k = tr.cand;
+        if (seen) { k.rejected = true; if (this.bs.cand.every(q => q.rejected)) this.bs.state = 'notfound'; }
+        else if (++k.miss >= 2) { this.bs.state = 'found'; this.bs.x = k.x; this.bs.y = k.y; }
+      }
+      this.log.push({ t: Math.round(this.activeMs), type: tr.type, x: tr.x === undefined ? null : tr.x, y: tr.y === undefined ? null : tr.y,
+                      db: tr.db === undefined ? null : +tr.db.toFixed(1), seen, rt: rt === null ? null : Math.round(rt) });
+      this.trial = null; this.state = 'gap'; this.tNext = t + this._gap();
+    }
+    frame(t) {
+      if (this.state === 'idle') { this.state = 'gap'; this.tNext = t + 1000; this.startedAt = new Date().toISOString(); }
+      if (this.state !== 'paused' && this.state !== 'done') {
+        if (this.tLast !== null) this.activeMs += Math.max(0, Math.min(250, t - this.tLast));
+        this.tLast = t;
+        if (this.state === 'trial' && t - this.trial.t0 > this.trial.window) this._resolve(false, t);
+        if (this.state === 'gap' && t >= this.tNext) this._begin(t);
+      }
+      const s = this.shown && this.state !== 'paused' && t < this.shown.until ? this.shown : null;
+      return { eye: this.o.eye, stim: s, fixation: true, done: this.state === 'done',
+               trialId: this.trial ? this.trial.id : undefined, trialType: this.trial ? this.trial.type : undefined };
+    }
+    press(t) {
+      if (this.state === 'trial') {
+        const dt = t - this.trial.t0;
+        if (dt < this.o.respMin) { this.c.untimely++; this.trial = null; this.state = 'gap'; this.tNext = t + this._gap(); }  // anticipation: void the trial
+        else if (dt <= this.trial.window) this._resolve(true, t);
+        else { this.c.untimely++; }
+      } else if (this.state === 'gap') { this.c.untimely++; this.tNext = Math.max(this.tNext, t + 400); }
+    }
+    pause() { if (this.state === 'done' || this.state === 'paused') return; this.trial = null; this.shown = null; this.state = 'paused'; }
+    resume(t) { if (this.state !== 'paused') return; this.state = 'gap'; this.tLast = t; this.tNext = t + 1000; }
+    get progress() { return this.practice ? 1 - this.queue.length / 22 : this.points.filter(p => p.done).length / this.points.length; }
+
+    results() {
+      const o = this.o, c = this.c, lo = this.lo;
+      const pts = this.points.map(p => ({ x: p.x, y: p.y, est: p.est === null ? null : +p.est.toFixed(1), flag: p.flag, n: p.n,
+                                          sd: p.sd === null ? null : +p.sd.toFixed(2), nearBlindSpot: p.nearBlindSpot }));
+      const fin = pts.filter(p => p.est !== null);
+      const notes = [];
+      if (this.bs.state !== 'found') notes.push('Blind spot not located: fixation monitoring was off for this eye.');
+      const sgn = o.eye === 'R' ? 1 : -1;
+      const temp = fin.filter(p => p.x * sgn >= 9 && p.x * sgn <= 21 && Math.abs(p.y) <= 9);
+      if (temp.length && temp.filter(p => p.flag === 'floor').length / temp.length >= 0.75)
+        notes.push('Temporal field around the blind spot is at floor: the blind-spot method cannot detect fixation loss here.');
+      if (fin.length < pts.length) notes.push('Test incomplete: ' + fin.length + ' of ' + pts.length + ' points finished.');
+      const settings = {}; for (const k of Object.keys(DEFAULTS)) settings[k] = o[k];
+      return {
+        label: 'home VR perimetry, uncalibrated, not a medical device', units: 'nominal dB, uncalibrated',
+        version: 1, eye: o.eye, pattern: o.pattern, practice: this.practice, startedAt: this.startedAt, durationMs: Math.round(this.activeMs),
+        settings, sizeDeg: this.sizeDeg, floorDb: lo, brightestDb: +this.bright.toFixed(2), complete: fin.length === pts.length,
+        points: pts,
+        meanSensitivity: fin.length ? +(fin.reduce((a, p) => a + Math.max(lo, p.est), 0) / fin.length).toFixed(2) : null,
+        nFloor: fin.filter(p => p.flag === 'floor').length, nCeil: fin.filter(p => p.flag === 'ceil').length,
+        presentations: c.trials, zestPresentations: c.zest,
+        reliability: { fixationLosses: c.flPos, fixationTrials: c.fl, falsePos: c.fpPos, falsePosTrials: c.fp,
+                       falseNeg: c.fnPos, falseNegTrials: c.fn, untimely: c.untimely,
+                       medianRtMs: this.rts.length ? Math.round(this.rts.slice().sort((a, b) => a - b)[this.rts.length >> 1]) : null },
+        blindSpot: { state: this.bs.state, x: this.bs.x, y: this.bs.y },
+        practiceSeen: c.practiceSeen, practiceN: c.practiceN,
+        notes, trials: this.log,
+      };
+    }
+  }
+
+  // ---- whole session: prompts, practice, eyes ----
+  const EYE_NAME = { R: 'RIGHT', L: 'LEFT' };
+  class Session {
+    constructor(settings) {
+      const s = this.s = Object.assign({}, DEFAULTS, settings);
+      this.eyes = s.eyes || ['R', 'L'];
+      this.notice = '';
+      this.stages = [];
+      const msg = (text) => this.stages.push({ type: 'msg', text });
+      const test = (eye, practiceRun) => this.stages.push({ type: 'test', test: new EyeTest(Object.assign({}, s, { eye, practiceRun, seed: s.seed === undefined ? undefined : s.seed + this.stages.length })) });
+      msg('Home visual field test\nUncalibrated. Not a medical device.\n\nHeadset brightness at MAXIMUM. Dark, quiet room.\nKeep both eyes open. Look at the orange dot the whole time.\nPress the trigger (or pinch) whenever you see a flash anywhere.\nYou will miss many flashes. That is expected.\nGrip button pauses.\n\nPress trigger to continue.');
+      this.eyes.forEach((eye, i) => {
+        if (i > 0) msg('Rest. Close your eyes for a minute.\n\nPress trigger when ready for the ' + EYE_NAME[eye] + ' eye.');
+        if (i === 0 && s.practice) {
+          msg('Practice, ' + EYE_NAME[eye] + ' eye. About 40 seconds.\n\nPress trigger to start.');
+          test(eye, true);
+          this.stages.push({ type: 'msg', text: null, practiceSummary: true });
+        }
+        msg(EYE_NAME[eye] + ' eye test. About ' + (s.fast ? 6 : 9) + ' minutes.\nThe flashes appear to your ' + EYE_NAME[eye] + ' eye only.\nKeep looking at the orange dot.\n\nPress trigger to start.');
+        test(eye, false);
+      });
+      msg('Finished. Take the headset off.\n\nPress trigger to exit.');
+      this.i = 0; this.t0 = null; this.userPaused = false; this.hidden = false; this.done = false;
+    }
+    get stage() { return this.stages[this.i]; }
+    _advance(t) { this.i++; this.t0 = t; if (this.i >= this.stages.length) this.done = true; }
+    frame(t) {
+      if (this.t0 === null) this.t0 = t;
+      if (this.done) return { done: true, message: null, stim: null, fixation: false, eye: null };
+      const st = this.stage;
+      if (st.type === 'msg') {
+        let text = st.text;
+        if (st.practiceSummary) { const r = this.stages[this.i - 1].test.c; text = 'Practice done: you responded to ' + r.practiceSeen + ' of ' + r.practiceN + ' flashes.\n\nPress trigger to continue.'; }
+        if (this.i === 0 && this.notice) text += '\n\n' + this.notice;
+        return { done: false, message: text, stim: null, fixation: false, eye: null };
+      }
+      const out = st.test.frame(t);
+      if (out.done) { this._advance(t); return this.frame(t); }
+      if (this.userPaused || this.hidden) { out.message = 'Paused (' + Math.round(100 * st.test.progress) + '% done).\n\nGrip button to resume.'; out.fixation = false; }
+      else out.message = null;
+      return out;
+    }
+    press(t) {
+      if (this.done) return;
+      const st = this.stage;
+      if (st.type === 'msg') { if (t - this.t0 > 800) this._advance(t); }
+      else if (!this.userPaused && !this.hidden) st.test.press(t);
+    }
+    _applyPause(t) {
+      const st = this.stage; if (!st || st.type !== 'test') return;
+      if (this.userPaused || this.hidden) st.test.pause(); else st.test.resume(t);
+    }
+    squeeze(t) { if (this.done || this.stage.type !== 'test') return; this.userPaused = !this.userPaused; this._applyPause(t); }
+    setVisible(v, t) { this.hidden = !v; if (!v) this.userPaused = true; if (!this.done) this._applyPause(t); }  // stays paused until grip
+    results() { return this.stages.filter(s => s.type === 'test' && !s.test.practice && s.test.startedAt).map(s => s.test.results()); }
+  }
+
+  // ---- simulation support ----
+  // Henson et al. (2000) variability, as OPI SimHenson: P(seen) = fpr + (1-fpr-fnr) * (1 - Phi((s - t)/sd)).
+  function hensonSd(t, cap) { return Math.min(cap === undefined ? 6 : cap, Math.exp(-0.081 * t + 3.27)); }
+  function makeObserver(field, o) {   // field(x,y) -> true threshold dB (use -100 for blind)
+    o = Object.assign({ fpr: 0.03, fnr: 0.03, flr: 0, rng: Math.random, never: false, cap: 6 }, o);
+    return function (stim, type) {
+      if (o.never) return null;
+      let p;
+      if (!stim) p = o.fpr;
+      else if (type === 'fl' || type === 'bs') { const t = o.rng() < o.flr ? 30 : field(stim.x, stim.y); p = o.fpr + (1 - o.fpr - o.fnr) * (1 - Phi((stim.db - t) / hensonSd(t, o.cap))); }
+      else { const t = field(stim.x, stim.y); p = o.fpr + (1 - o.fpr - o.fnr) * (1 - Phi((stim.db - Math.max(t, -100)) / hensonSd(Math.max(t, 0), o.cap))); if (t <= -50) p = o.fpr; }
+      if (o.rng() >= p) return null;
+      return 300 + 250 * o.rng() + 150 * o.rng();   // reaction time, ms
+    };
+  }
+  function runVirtual(test, observer, dt) {
+    dt = dt || 1000 / 90;
+    let t = 0, last, pressAt = null;
+    while (!test.done && t < 3600e3) {
+      const out = test.frame(t);
+      if (out.trialId !== undefined && out.trialId !== last) { last = out.trialId; const rt = observer(out.stim, out.trialType); pressAt = rt === null ? null : t + rt; }
+      if (pressAt !== null && t >= pressAt) { test.press(pressAt); pressAt = null; }
+      t += dt;
+    }
+    return test.results();
+  }
+  function inBlindSpot(x, y, eye, ax, ay) { const b = blindSpotNominal(eye); return ((x - b.x) / (ax || 2.75)) ** 2 + ((y - b.y) / (ay || 3.75)) ** 2 <= 1; }
+
+  return { DEFAULTS, BG_CD, DB_MAX, GOLDMANN, grid, blindSpotNominal, hill, Zest, EyeTest, Session, mulberry32, Phi,
+           dbToDeltaCd, deltaCdToDb, brightestDb, floorDb, srgbEncode, srgbDecode, hensonSd, makeObserver, runVirtual, inBlindSpot };
+});

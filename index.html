@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home VR visual field test</title>
+<style>
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 1.2em auto; max-width: 1000px; padding: 0 1em; color: #1a1a1a; background: #fafafa; }
+  h1 { font-size: 1.4em; margin-bottom: .2em; } h2 { font-size: 1.15em; margin-top: 1.6em; border-bottom: 1px solid #ccc; }
+  .caveat { background: #fff4d6; border: 1px solid #d9b44a; padding: .6em .9em; border-radius: 4px; }
+  fieldset { border: 1px solid #ccc; border-radius: 4px; margin: .8em 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .5em 1.2em; }
+  label { display: block; } select, input[type=number] { font: inherit; padding: .15em; }
+  button { font: inherit; padding: .5em 1.1em; margin: .2em .3em .2em 0; cursor: pointer; }
+  #go { font-size: 1.2em; font-weight: 600; }
+  .maps { display: flex; flex-wrap: wrap; gap: 1em; } .maps figure { margin: 0; } figcaption { font-size: .85em; color: #555; text-align: center; }
+  table { border-collapse: collapse; } td, th { padding: .15em .7em .15em 0; text-align: left; vertical-align: top; }
+  .eye { background: #fff; border: 1px solid #ddd; border-radius: 4px; padding: .6em 1em 1em; margin: 1em 0; page-break-inside: avoid; }
+  .tag { font-size: .8em; color: #7a4b00; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
+  .note { color: #8a1c1c; } #err { color: #8a1c1c; font-weight: 600; white-space: pre-wrap; }
+  #hist td { border-top: 1px solid #e3e3e3; }
+  @media print { .noprint { display: none !important; } body { background: #fff; max-width: none; } .eye { border: none; } }
+</style>
+</head>
+<body>
+<h1>Home VR visual field test</h1>
+<p class="caveat"><b>Uncalibrated. Not a medical device.</b> A trend tool between clinic visits, not a replacement for the clinic test.
+All values are nominal dB. <b>A new defect or a clear drop means calling the clinic that day, not re-testing to confirm.</b></p>
+
+<div id="setup" class="noprint">
+<h2>Settings</h2>
+<fieldset>
+  <label>Eyes <select id="eyes"><option value="R,L">right, then left</option><option value="L,R">left, then right</option><option value="R">right only</option><option value="L">left only</option></select></label>
+  <label>Pattern <select id="pattern"><option>30-2</option><option>24-2</option></select></label>
+  <label>Stimulus size <select id="size"><option value="III">Goldmann III (0.43°)</option><option value="V">Goldmann V (1.72°)</option></select></label>
+  <label>Strategy <select id="fast"><option value="0">standard ZEST (~10 min/eye)</option><option value="1">fast ZEST (~7 min/eye)</option></select></label>
+  <label>Assumed peak luminance, cd/m² <input id="peak" type="number" min="50" max="1000" step="5" value="100" style="width:5em"></label>
+  <label><input id="practice" type="checkbox" checked> practice run first</label>
+  <label><input id="fixBinocular" type="checkbox"> fixation dot in both eyes</label>
+  <label><input id="fixLarge" type="checkbox"> large fixation ring (central scotoma)</label>
+</fieldset>
+<p>Before each test: headset brightness at <b>maximum</b>, dark room, same lens spacing as last time. Both eyes stay open; no patch.</p>
+<button id="go">Enter VR and start</button>
+<button id="demo">Simulated demo (no headset)</button>
+<select id="demoKind"><option value="hemi">right hemianopia</option><option value="normal">normal</option><option value="bigbs">enlarged blind spot</option></select>
+<div id="err"></div>
+</div>
+
+<div id="results"></div>
+
+<div id="history" class="noprint">
+<h2>History (stored in this browser only)</h2>
+<div id="hist"></div>
+<button id="expAll">Export all history (JSON)</button>
+<label style="display:inline">Import JSON <input id="imp" type="file" accept=".json"></label>
+</div>
+
+<script src="exam.js"></script>
+<script src="xr.js"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const KEY = 'vfq.history.v1';
+const LABEL = 'home VR perimetry, uncalibrated, not a medical device';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function loadHist() { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { return []; } }
+function saveHist(h) { try { localStorage.setItem(KEY, JSON.stringify(h)); return true; } catch (e) { $('err').textContent = 'Could not save history in this browser: ' + e.message + '. Export the results now.'; return false; } }
+function download(name, text, type) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+function settingsFromForm() {
+  return { eyes: $('eyes').value.split(','), pattern: $('pattern').value, size: $('size').value, fast: $('fast').value === '1',
+           peak: +$('peak').value || 100, practice: $('practice').checked, fixBinocular: $('fixBinocular').checked, fixLarge: $('fixLarge').checked };
+}
+const shown = p => p.est === null ? '·' : p.flag === 'floor' ? '<' + p.floor : p.flag === 'ceil' ? '≥40' : String(Math.round(p.est));
+
+// One field map as SVG. mode: 'num' | 'grey' | 'diff'
+function mapSvg(r, mode, base) {
+  const S = 7, W = 60 * S + 40, c = v => 20 + (v + 30) * S, cy = v => 20 + (30 - v) * S;
+  let h = `<svg viewBox="0 0 ${W} ${W}" width="${W}" height="${W}" role="img" style="background:#fff;border:1px solid #ccc">`;
+  if (mode === 'grey') for (const p of r.points) {
+    if (p.est === null) continue;
+    const g = p.flag === 'floor' ? 0 : Math.round(255 * Math.min(1, Math.max(0.08, (p.est - r.floorDb) / (34 - r.floorDb))));
+    h += `<rect x="${c(p.x - 3)}" y="${cy(p.y + 3)}" width="${6 * S}" height="${6 * S}" fill="rgb(${g},${g},${g})"/>`;
+  }
+  h += `<line x1="${c(-30)}" y1="${cy(0)}" x2="${c(30)}" y2="${cy(0)}" stroke="#999" stroke-width="1"/><line x1="${c(0)}" y1="${cy(-30)}" x2="${c(0)}" y2="${cy(30)}" stroke="#999" stroke-width="1"/>`;
+  for (const t of [-30, -20, -10, 10, 20, 30]) h += `<line x1="${c(t)}" y1="${cy(0) - 3}" x2="${c(t)}" y2="${cy(0) + 3}" stroke="#999"/><line x1="${c(0) - 3}" y1="${cy(t)}" x2="${c(0) + 3}" y2="${cy(t)}" stroke="#999"/>`;
+  const bs = r.blindSpot && r.blindSpot.state === 'found' ? r.blindSpot : null;
+  if (bs) h += `<path d="M${c(bs.x)} ${cy(bs.y) - 5} l5 9 h-10 z" fill="${mode === 'grey' ? '#e07000' : 'none'}" stroke="#e07000" stroke-width="1.5"><title>blind spot located here</title></path>`;
+  if (mode !== 'grey') for (const p of r.points) {
+    let txt, fill = '#111', extra = '';
+    if (mode === 'num') { txt = shown(Object.assign({ floor: r.floorDb }, p)); if (p.flag === 'floor') extra = ' font-weight="700"'; if (p.nearBlindSpot) fill = '#a05a00'; }
+    else {
+      const q = base.points.find(b => b.x === p.x && b.y === p.y);
+      if (!q || q.est === null || p.est === null) txt = '·';
+      else {
+        const lo = Math.max(r.floorDb, base.floorDb), d = Math.round(Math.max(lo, p.est) - Math.max(lo, q.est));
+        const cens = p.flag === 'floor' || q.flag === 'floor';
+        txt = (d > 0 ? '+' : d < 0 ? '−' : '') + Math.abs(d) + (cens && d !== 0 ? '*' : '');
+        fill = d <= -4 ? '#b00020' : d >= 4 ? '#00529b' : '#666'; if (Math.abs(d) >= 4) extra = ' font-weight="700"';
+      }
+    }
+    h += `<text x="${c(p.x)}" y="${cy(p.y) + 4.5}" text-anchor="middle" font-size="12.5" font-family="system-ui,sans-serif" fill="${fill}"${extra}>${esc(txt)}</text>`;
+  }
+  h += `<text x="${c(-30)}" y="14" font-size="11" fill="#666">left field</text><text x="${c(30)}" y="14" font-size="11" fill="#666" text-anchor="end">right field</text></svg>`;
+  return h;
+}
+
+function eyeCard(r, idx) {
+  const q = r.reliability, frac = (a, b) => b ? `${a}/${b} (${Math.round(100 * a / b)}%)` : 'not measured';
+  const hist = loadHist().filter(h => h.eye === r.eye && h.pattern === r.pattern && h.startedAt !== r.startedAt).sort((a, b) => a.startedAt < b.startedAt ? 1 : -1);
+  const v = r.xr && r.xr.views && r.xr.views[r.eye];
+  let h = `<div class="eye" data-idx="${idx}"><div class="tag">${esc(LABEL)}</div>
+  <h3>${r.eye === 'R' ? 'Right' : 'Left'} eye · ${esc(r.pattern)} · size ${esc(r.settings.size)} · ${r.settings.fast ? 'fast' : 'standard'} ZEST · ${esc(new Date(r.startedAt).toLocaleString())}${r.simulated ? ' · SIMULATED' : ''}</h3>
+  <div class="maps">
+    <figure>${mapSvg(r, 'num')}<figcaption>Sensitivity, nominal dB (uncalibrated). &lt;${r.floorDb} = not seen at brightest. Brown = beside blind spot. △ = blind spot found.</figcaption></figure>
+    <figure>${mapSvg(r, 'grey')}<figcaption>Greyscale of the same values (black = not seen at brightest).</figcaption></figure>
+    <figure class="diff"></figure>
+  </div>
+  <table>
+    <tr><th>Mean sensitivity</th><td>${r.meanSensitivity} dB (floor points counted as ${r.floorDb})</td><th>Duration</th><td>${(r.durationMs / 60000).toFixed(1)} min, ${r.presentations} presentations</td></tr>
+    <tr><th>Points at floor / ceiling</th><td>${r.nFloor} / ${r.nCeil} of ${r.points.length}</td><th>Measurable range</th><td>${r.floorDb}–40 dB at assumed peak ${r.settings.peak} cd/m²</td></tr>
+    <tr><th>Fixation losses</th><td>${r.blindSpot.state === 'found' ? frac(q.fixationLosses, q.fixationTrials) : 'monitoring off'}</td><th>False positives</th><td>${frac(q.falsePos, q.falsePosTrials)}</td></tr>
+    <tr><th>False negatives</th><td>${frac(q.falseNeg, q.falseNegTrials)}</td><th>Untimely presses</th><td>${q.untimely}${q.medianRtMs ? ' · median reaction ' + q.medianRtMs + ' ms' : ''}</td></tr>
+    ${v ? `<tr><th>Display field (this eye)</th><td colspan="3">left ${v.left}°, right ${v.right}°, up ${v.up}°, down ${v.down}° · ${v.pxPerDeg} px/deg · foveation ${r.xr.fixedFoveation === null ? 'not settable' : r.xr.fixedFoveation}${v.outside.length ? ' · <span class="note">' + v.outside.length + ' points outside display</span>' : ''}</td></tr>` : ''}
+  </table>
+  ${r.notes.map(n => `<p class="note">${esc(n)}</p>`).join('')}
+  <p class="noprint">Compare with: <select class="cmp"><option value="">(none)</option>${hist.map(b => `<option value="${esc(b.startedAt)}">${esc(new Date(b.startedAt).toLocaleString())} · MS ${b.meanSensitivity}${b.settings.size !== r.settings.size || b.settings.peak !== r.settings.peak ? ' · different settings' : ''}</option>`).join('')}</select>
+  <button class="xjson">Export JSON</button><button class="xcsv">Export CSV</button></p></div>`;
+  return h;
+}
+
+let current = [];
+function csvOf(r) {
+  const rows = ['# ' + LABEL, '# ' + JSON.stringify({ eye: r.eye, pattern: r.pattern, startedAt: r.startedAt, settings: r.settings, floorDb: r.floorDb, reliability: r.reliability, blindSpot: r.blindSpot }),
+                'eye,x_deg,y_deg,nominal_dB,flag,presentations,posterior_sd,near_blind_spot'];
+  for (const p of r.points) rows.push([r.eye, p.x, p.y, p.est, p.flag, p.n, p.sd, p.nearBlindSpot ? 1 : 0].join(','));
+  return rows.join('\n') + '\n';
+}
+function showResults(list) {
+  current = list;
+  const el = $('results');
+  el.innerHTML = list.length ? '<h2>Results</h2>' + list.map(eyeCard).join('') + '<button class="noprint" onclick="window.print()">Print / save as PDF</button>' : '';
+  el.querySelectorAll('.eye').forEach(card => {
+    const r = list[+card.dataset.idx], stamp = r.startedAt.replace(/[:.]/g, '-');
+    card.querySelector('.xjson').onclick = () => download(`vf_${r.eye}_${stamp}.json`, JSON.stringify(r, null, 1), 'application/json');
+    card.querySelector('.xcsv').onclick = () => download(`vf_${r.eye}_${stamp}.csv`, csvOf(r), 'text/csv');
+    card.querySelector('.cmp').onchange = (ev) => {
+      const b = loadHist().find(h => h.eye === r.eye && h.startedAt === ev.target.value), fig = card.querySelector('.diff');
+      fig.innerHTML = b ? mapSvg(r, 'diff', b) + `<figcaption>Change vs ${esc(new Date(b.startedAt).toLocaleDateString())}, dB. Red = lower now, blue = higher. * = one value is at floor (change is a bound).</figcaption>` : '';
+    };
+  });
+  if (list.length) el.scrollIntoView();
+}
+function renderHist() {
+  const h = loadHist().sort((a, b) => a.startedAt < b.startedAt ? 1 : -1);
+  $('hist').innerHTML = h.length ? '<table>' + h.map((r, i) => `<tr><td>${esc(new Date(r.startedAt).toLocaleString())}</td><td>${r.eye}</td><td>${esc(r.pattern)} ${esc(r.settings.size)}</td><td>MS ${r.meanSensitivity}</td><td>${r.nFloor} at floor</td><td>${r.simulated ? 'simulated' : ''}${r.complete ? '' : ' incomplete'}</td><td><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="view">view</button><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="del">delete</button></td></tr>`).join('') + '</table>' : '<p>No stored tests.</p>';
+  $('hist').querySelectorAll('.view').forEach(b => b.onclick = () => showResults(loadHist().filter(r => r.startedAt === b.dataset.s && r.eye === b.dataset.e)));
+  $('hist').querySelectorAll('.del').forEach(b => b.onclick = () => { if (confirm('Delete this stored test?')) { saveHist(loadHist().filter(r => !(r.startedAt === b.dataset.s && r.eye === b.dataset.e))); renderHist(); } });
+}
+function finishRun(results, xrInfo) {
+  results.forEach(r => { r.xr = xrInfo || null; });
+  const keep = results.filter(r => r.points.some(p => p.est !== null));
+  if (keep.length) { const h = loadHist(); keep.forEach(r => h.push(Object.assign({}, r, { trials: undefined }))); saveHist(h); }   // per-trial log is in the export only
+  showResults(keep); renderHist();
+  if (xrInfo && xrInfo.error) $('err').textContent = 'Rendering error: ' + xrInfo.error;
+}
+
+$('go').onclick = () => { $('err').textContent = ''; VFXR.run(settingsFromForm(), finishRun, e => { $('err').textContent = e.message || String(e); }); };
+$('demo').onclick = () => {
+  const s = settingsFromForm(), kind = $('demoKind').value;
+  const out = s.eyes.map(eye => {
+    const f = (x, y) => VF.inBlindSpot(x, y, eye, kind === 'bigbs' ? 8 : 0, kind === 'bigbs' ? 10 : 0) ? -100 : kind === 'hemi' && x > 0 ? -100 : 32 - 0.25 * Math.hypot(x, y);
+    const r = VF.runVirtual(new VF.EyeTest(Object.assign({}, s, { eye })), VF.makeObserver(f, { fnr: 0.01 }));
+    r.simulated = true; return r;
+  });
+  finishRun(out, null);
+};
+$('expAll').onclick = () => download('vf_history.json', JSON.stringify(loadHist(), null, 1), 'application/json');
+$('imp').onchange = async (ev) => {
+  try {
+    let d = JSON.parse(await ev.target.files[0].text()); if (!Array.isArray(d)) d = [d];
+    const h = loadHist();
+    for (const r of d) if (r && r.points && r.eye && r.startedAt && !h.some(q => q.startedAt === r.startedAt && q.eye === r.eye)) h.push(Object.assign({}, r, { trials: undefined }));
+    saveHist(h); renderHist();
+  } catch (e) { $('err').textContent = 'Import failed: ' + e.message; }
+};
+if (!navigator.xr) { $('go').disabled = true; $('err').textContent = 'WebXR is not available in this browser. Open this page in the Quest browser over HTTPS (or localhost via adb reverse).'; }
+renderHist();
+if (location.hash.startsWith('#demo=')) { $('demoKind').value = location.hash.slice(6); $('demo').click(); }
+</script>
+</body>
+</html>
