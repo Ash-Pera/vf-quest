@@ -8,7 +8,7 @@
 
   const BG_CD = 10;            // background, cd/m2 (31.5 asb, as Humphrey)
   const DB_MAX = 40;           // dimmest presented level and top of threshold domain
-  const NEIGHBOUR_DEG = 6.01;
+  const SPACING = { '30-2': 6, '24-2': 6, '10-2': 2, 'BS': 2 };   // grid step, degrees
   const GOLDMANN = { III: 0.43, V: 1.72 };  // diameter, degrees
 
   const DEFAULTS = {
@@ -20,6 +20,11 @@
     rateFL: 0.05, rateFP: 0.04, rateFN: 0.04, rateBS: 0.35,
     fnOffset: 9, fnMinEst: 25,
     fixBinocular: false, fixLarge: false, practice: true,
+    screen: false,                 // suprathreshold screening instead of ZEST
+    gamma: 'srgb',                 // display transfer function: 'srgb' or a power-law exponent
+    retest: true, retestDelta: 6, maxRetest: 10,
+    refineEdges: true, edgeDelta: 8, maxExtra: 24,
+    priorFromLast: false, audio: true, headLimit: 20,   // deg/s; faster head motion during a flash voids the trial
   };
 
   function mulberry32(a) {
@@ -46,9 +51,11 @@
   function floorDb(peak) { return Math.ceil(brightestDb(peak) - 1e-9); }
   function srgbEncode(l) { return l <= 0.0031308 ? 12.92 * l : 1.055 * Math.pow(l, 1 / 2.4) - 0.055; }
   function srgbDecode(v) { return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+  function encode(l, gamma) { return gamma && gamma !== 'srgb' ? Math.pow(Math.max(0, l), 1 / gamma) : srgbEncode(l); }
+  function decode(v, gamma) { return gamma && gamma !== 'srgb' ? Math.pow(v, gamma) : srgbDecode(v); }
 
   // ---- grids (defined for the right eye; left eye is the mirror image) ----
-  function symRow(y, n) { const r = []; for (let i = 0; i < n; i++) r.push({ x: -3 * (n - 1) + 6 * i, y }); return r; }
+  function symRow(y, n, step) { step = step || 6; const r = []; for (let i = 0; i < n; i++) r.push({ x: -(step / 2) * (n - 1) + step * i, y }); return r; }
   function grid(pattern, eye) {
     let pts = [];
     if (pattern === '30-2') {
@@ -56,12 +63,23 @@
     } else if (pattern === '24-2') {
       [4, 6, 8, 8, 8, 8, 6, 4].forEach((n, i) => pts.push(...symRow(21 - 6 * i, n)));
       pts.push({ x: -27, y: 3 }, { x: -27, y: -3 });   // nasal extras (right eye: left field)
+    } else if (pattern === '10-2') {
+      [2, 6, 8, 8, 10, 10, 8, 8, 6, 2].forEach((n, i) => pts.push(...symRow(9 - 2 * i, n, 2)));
+    } else if (pattern === 'BS') {   // dense map around the blind spot (right eye: 15 deg temporal)
+      for (let y = 6.5; y >= -9.5; y -= 2) for (let x = 9; x <= 23; x += 2) pts.push({ x, y });
     } else throw new Error('unknown pattern ' + pattern);
     if (eye === 'L') pts = pts.map(p => ({ x: -p.x, y: p.y }));
     return pts;
   }
   const PRACTICE = [[9, 9], [-9, -9], [-9, 9], [9, -9], [3, -15], [-3, 15], [-21, 3], [21, 9], [-15, -15], [3, 3]];
   function blindSpotNominal(eye) { return { x: eye === 'R' ? 15 : -15, y: -1.5 }; }
+  function isSeed(pattern, p) {
+    const ax = Math.abs(p.x), ay = Math.abs(p.y);
+    if (pattern === '10-2') return ax === 3 && ay === 3;
+    if (pattern === 'BS') return (ax === 9 || ax === 23) && (p.y === 6.5 || p.y === -9.5);
+    return ax === 9 && ay === 9;
+  }
+  const median = a => { const s = a.slice().sort((x, y) => x - y), n = s.length; return n % 2 ? s[n >> 1] : (s[n / 2 - 1] + s[n / 2]) / 2; };
   function hill(x, y) { return 33 - 0.3 * Math.hypot(x, y); }
 
   // ---- ZEST ----
@@ -98,6 +116,23 @@
     }
   }
 
+  // ---- suprathreshold screening: one level per point; same interface as Zest ----
+  // seen at the screening level -> 'seen'; missed twice there but seen at brightest -> 'relative'; missed at brightest -> 'absolute'
+  class Screen {
+    constructor(level, lo) { this.level = level; this.lo = lo; this.n = 0; this.miss = 0; this.stage = 0; this.done = false; this.flag = ''; this.cat = null; this.mean = level; this.sd = 0; }
+    next() { return this.stage === 0 ? this.level : this.lo; }
+    update(s, seen) {
+      this.n++;
+      if (this.stage === 0) {
+        if (seen) { this.done = true; this.cat = 'seen'; this.mean = this.level; }
+        else if (++this.miss >= 2 || this.level <= this.lo) { if (this.level <= this.lo) { this.done = true; this.cat = 'absolute'; this.flag = 'floor'; this.mean = this.lo - 5; } else this.stage = 1; }
+      } else {
+        this.done = true;
+        if (seen) { this.cat = 'relative'; this.mean = this.lo + 2; } else { this.cat = 'absolute'; this.flag = 'floor'; this.mean = this.lo - 5; }
+      }
+    }
+  }
+
   // ---- one eye ----
   class EyeTest {
     constructor(opts) {
@@ -110,6 +145,10 @@
       this.zo = { lo: this.lo, hi: DB_MAX, zSigma: o.zSigma, zFp: o.zFp, zFn: o.zFn, priorW: o.priorW,
                   sdStop: o.fast ? o.fastSdStop : o.sdStop, maxN: o.fast ? o.fastMaxN : o.maxN };
       this.practice = !!o.practiceRun;
+      this.sp = SPACING[o.pattern]; this.nbr = this.sp + 0.01;
+      this.prior = null;
+      if (o.priorFromLast && o.priorMap && !o.screen) { this.prior = new Map(); for (const q of o.priorMap) if (q.est !== null && !q.extra) this.prior.set(q.x + ',' + q.y, q.est); }
+      this.phase = 'grid'; this.headSpeed = 0; this.maxHeadSpeed = 0; this.flRun = 0;
       const bs = blindSpotNominal(o.eye);
       if (this.practice) {
         this.queue = [];
@@ -119,19 +158,19 @@
         this.points = [];
       } else {
         this.points = grid(o.pattern, o.eye).map(p => ({
-          x: p.x, y: p.y, z: null, done: false, est: null, sd: null, n: 0, flag: '',
-          eligible: Math.abs(p.x) === 9 && Math.abs(p.y) === 9,
-          nearBlindSpot: p.x === bs.x && Math.abs(p.y) === 3,
+          x: p.x, y: p.y, z: null, done: false, est: null, sd: null, n: 0, flag: '', extra: false, first: null, retest: null, cat: null,
+          eligible: o.screen || !!this.prior || isSeed(o.pattern, p),
+          nearBlindSpot: this.sp === 6 && p.x === bs.x && Math.abs(p.y) === 3,
         }));
       }
       // blind-spot candidates, nominal first, then by distance
       const c = [];
       for (const dx of [0, -2, 2]) for (const dy of [0, -2, 2]) c.push({ x: bs.x + dx, y: bs.y + dy, miss: 0, rejected: false });
       c.sort((a, b) => Math.hypot(a.x - bs.x, a.y - bs.y) - Math.hypot(b.x - bs.x, b.y - bs.y));
-      this.bs = { state: this.practice ? 'off' : 'search', cand: c, x: null, y: null };
+      this.bs = { state: this.practice ? 'off' : 'search', cand: c, x: null, y: null, remaps: 0 };
       this.state = 'idle'; this.trial = null; this.shown = null; this.trialId = 0;
       this.tNext = 0; this.activeMs = 0; this.tLast = null; this.lastPoint = null;
-      this.c = { fl: 0, flPos: 0, fp: 0, fpPos: 0, fn: 0, fnPos: 0, untimely: 0, trials: 0, zest: 0, practiceSeen: 0, practiceN: 0 };
+      this.c = { fl: 0, flPos: 0, fp: 0, fpPos: 0, fn: 0, fnPos: 0, untimely: 0, headVoid: 0, trials: 0, zest: 0, practiceSeen: 0, practiceN: 0 };
       this.rts = []; this.log = []; this.startedAt = null;
     }
     get done() { return this.state === 'done'; }
@@ -142,13 +181,18 @@
       return Math.min(this.o.respMax, Math.max(800, 2 * s[s.length >> 1]));
     }
     _initZest(p) {
-      const nb = this.points.filter(q => q.done && Math.hypot(q.x - p.x, q.y - p.y) <= NEIGHBOUR_DEG);
+      if (this.o.screen) { p.z = new Screen(Math.max(this.lo, Math.round(hill(p.x, p.y) - 6)), this.lo); return; }
+      const pm = this.prior ? this.prior.get(p.x + ',' + p.y) : undefined;
+      if (pm !== undefined) { p.z = new Zest(Math.max(this.lo - 3, pm), 2, Object.assign({}, this.zo, { priorW: 0.8 })); return; }
+      const nb = this.points.filter(q => q.done && !q.extra && Math.hypot(q.x - p.x, q.y - p.y) <= this.nbr);
       if (nb.length) p.z = new Zest(nb.reduce((a, q) => a + q.est, 0) / nb.length, this.o.nbrSd, this.zo);
       else p.z = new Zest(hill(p.x, p.y), this.o.seedSd, this.zo);
     }
     _pick() {
       if (this.practice) return this.queue.shift() || null;
-      const open = this.points.filter(p => !p.done);
+      let open = this.points.filter(p => !p.done);
+      if (!open.length && this.phase === 'grid') { this.phase = 'retest'; this._startRetests(); open = this.points.filter(p => !p.done); }
+      if (!open.length && this.phase === 'retest') { this.phase = 'refine'; this._startRefine(); open = this.points.filter(p => !p.done); }
       if (!open.length) return null;
       let el = open.filter(p => p.eligible);
       if (!el.length) { open.forEach(p => p.eligible = true); el = open; }
@@ -160,7 +204,7 @@
       if (this.bs.state === 'found' && r < o.rateFL) return { type: 'fl', x: this.bs.x, y: this.bs.y, db: this.bright };
       if (r >= o.rateFL && r < o.rateFL + o.rateFP) return { type: 'fp' };
       if (r >= o.rateFL + o.rateFP && r < o.rateFL + o.rateFP + o.rateFN) {
-        const f = this.points.filter(p => p.done && p.est >= o.fnMinEst);
+        const f = o.screen ? [] : this.points.filter(p => p.done && p.est >= o.fnMinEst);
         if (f.length) { const p = f[Math.floor(this.rng() * f.length)]; return { type: 'fn', x: p.x, y: p.y, db: Math.max(this.lo, Math.round(p.est) - o.fnOffset) }; }
       }
       let pool = el.length > 1 ? el.filter(p => p !== this.lastPoint) : el;
@@ -168,6 +212,39 @@
       if (!p.z) this._initZest(p);
       this.lastPoint = p;
       return { type: 'zest', point: p, x: p.x, y: p.y, db: p.z.next() };
+    }
+    // Re-measure points that disagree with their neighbours or ended with a wide posterior.
+    _startRetests() {
+      const o = this.o; if (!o.retest || o.screen) return;
+      const cl = e => Math.max(this.lo, e), R = this.sp * 1.42 + 0.01, cand = [];
+      for (const p of this.points) {
+        const nb = this.points.filter(q => q !== p && Math.hypot(q.x - p.x, q.y - p.y) <= R);
+        if (nb.length < 3) continue;
+        const med = median(nb.map(q => cl(q.est))), dev = Math.abs(cl(p.est) - med);
+        if (dev > o.retestDelta || (p.flag === '' && p.sd > 3)) cand.push({ dev, p, med });
+      }
+      cand.sort((a, b) => b.dev - a.dev);
+      for (const { p, med } of cand.slice(0, o.maxRetest)) {
+        p.first = { est: p.est, flag: p.flag, n: p.n };
+        p.done = false; p.eligible = true; p.z = new Zest((cl(p.est) + med) / 2, 6, this.zo);
+      }
+    }
+    // Extra points at 2 deg spacing between neighbours that differ sharply (defect edges). 6 deg grids only.
+    _startRefine() {
+      const o = this.o; if (!o.refineEdges || o.screen || this.sp !== 6) return;
+      const cl = e => Math.max(this.lo, e), pairs = [], g = this.points;
+      for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) {
+        const p = g[i], q = g[j], dx = Math.abs(p.x - q.x), dy = Math.abs(p.y - q.y);
+        if (!((dx === 6 && dy === 0) || (dx === 0 && dy === 6))) continue;
+        const d = Math.abs(cl(p.est) - cl(q.est));
+        if ((p.nearBlindSpot && p.flag === 'floor') || (q.nearBlindSpot && q.flag === 'floor')) continue;   // physiological blind spot margin
+        const oneFloor = (p.flag === 'floor') !== (q.flag === 'floor') && Math.max(p.est, q.est) >= this.lo + 4;
+        if (d >= o.edgeDelta || oneFloor) pairs.push({ d: oneFloor ? d + 20 : d, p, q });
+      }
+      pairs.sort((a, b) => b.d - a.d);
+      for (const { p, q } of pairs.slice(0, o.maxExtra / 2)) for (const f of [1 / 3, 2 / 3])
+        this.points.push({ x: Math.round(p.x + (q.x - p.x) * f), y: Math.round(p.y + (q.y - p.y) * f), z: new Zest((cl(p.est) + cl(q.est)) / 2, 8, this.zo),
+                           done: false, est: null, sd: null, n: 0, flag: '', extra: true, axis: p.y === q.y ? 'x' : 'y', first: null, retest: null, cat: null, eligible: true, nearBlindSpot: false });
     }
     _begin(t) {
       const tr = this._pick();
@@ -177,17 +254,39 @@
       this.shown = tr.type === 'fp' ? null : { x: tr.x, y: tr.y, db: tr.db, sizeDeg: this.sizeDeg, until: t + this.o.stimMs };
     }
     _resolve(seen, t) {
-      const tr = this.trial, c = this.c; c.trials++;
+      const tr = this.trial, c = this.c;
+      if (tr.void) {   // head moved during the flash: discard, the point comes round again
+        c.headVoid++; this.log.push({ t: Math.round(this.activeMs), type: tr.type, x: tr.x, y: tr.y, db: +tr.db.toFixed(1), seen, rt: null, void: true });
+        this.trial = null; this.state = 'gap'; this.tNext = t + this._gap(); return;
+      }
+      c.trials++;
       const rt = seen ? t - tr.t0 : null;
       if (seen) this.rts.push(rt);
       if (tr.type === 'zest') {
-        const p = tr.point; p.z.update(tr.db, seen); p.n = p.z.n; c.zest++;
+        const p = tr.point; p.z.update(tr.db, seen); p.n = (p.first ? p.first.n : 0) + p.z.n; c.zest++;
         if (p.z.done) {
-          p.done = true; p.est = p.z.mean; p.sd = p.z.sd; p.flag = p.z.flag; p.z = null;
-          for (const q of this.points) if (!q.done && Math.hypot(q.x - p.x, q.y - p.y) <= NEIGHBOUR_DEG) q.eligible = true;
+          p.done = true; p.est = p.z.mean; p.sd = p.z.sd; p.flag = p.z.flag; p.cat = p.z.cat || null;
+          if (p.first) {   // retest: report the mean of the two (values at floor count as the floor)
+            const a = p.first.est, b = p.z.mean; p.retest = [+a.toFixed(1), +b.toFixed(1)];
+            if (p.first.flag === 'floor' && p.z.flag === 'floor') { p.est = (a + b) / 2; p.flag = 'floor'; }
+            else { p.est = (Math.max(this.lo, a) + Math.max(this.lo, b)) / 2; p.flag = p.first.flag === 'ceil' && p.z.flag === 'ceil' ? 'ceil' : ''; }
+            p.first = null;
+          }
+          p.z = null;
+          for (const q of this.points) if (!q.done && Math.hypot(q.x - p.x, q.y - p.y) <= this.nbr) q.eligible = true;
         }
       } else if (tr.type === 'fp') { c.fp++; if (seen) c.fpPos++; }
-      else if (tr.type === 'fl') { c.fl++; if (seen) c.flPos++; }
+      else if (tr.type === 'fl') {
+        c.fl++;
+        if (!seen) this.flRun = 0;
+        else {
+          c.flPos++;
+          if (++this.flRun >= 2 && this.bs.remaps < 2) {   // two losses in a row: the located position may be wrong, find it again
+            this.bs.remaps++; this.flRun = 0; this.bs.state = 'search'; this.bs.x = this.bs.y = null;
+            this.bs.cand.forEach(k => { k.miss = 0; k.rejected = false; });
+          }
+        }
+      }
       else if (tr.type === 'fn') { c.fn++; if (!seen) c.fnPos++; }
       else if (tr.type === 'practice') { c.practiceN++; if (seen) c.practiceSeen++; }
       else if (tr.type === 'bs') {
@@ -204,6 +303,8 @@
       if (this.state !== 'paused' && this.state !== 'done') {
         if (this.tLast !== null) this.activeMs += Math.max(0, Math.min(250, t - this.tLast));
         this.tLast = t;
+        if (this.headSpeed > this.maxHeadSpeed) this.maxHeadSpeed = this.headSpeed;
+        if (this.state === 'trial' && this.shown && t < this.shown.until + 50 && this.headSpeed > this.o.headLimit && this.c.headVoid < 60) this.trial.void = true;
         if (this.state === 'trial' && t - this.trial.t0 > this.trial.window) this._resolve(false, t);
         if (this.state === 'gap' && t >= this.tNext) this._begin(t);
       }
@@ -225,29 +326,41 @@
 
     results() {
       const o = this.o, c = this.c, lo = this.lo;
-      const pts = this.points.map(p => ({ x: p.x, y: p.y, est: p.est === null ? null : +p.est.toFixed(1), flag: p.flag, n: p.n,
-                                          sd: p.sd === null ? null : +p.sd.toFixed(2), nearBlindSpot: p.nearBlindSpot }));
-      const fin = pts.filter(p => p.est !== null);
+      const pts = this.points.map(p => {
+        const q = { x: p.x, y: p.y, est: p.est === null ? null : +p.est.toFixed(1), flag: p.flag, n: p.n, sd: p.sd === null ? null : +p.sd.toFixed(2), nearBlindSpot: p.nearBlindSpot };
+        if (p.extra) { q.extra = true; q.axis = p.axis; }
+        if (p.retest) q.retest = p.retest;
+        if (p.cat) q.cat = p.cat;
+        return q;
+      });
+      const gridPts = pts.filter(p => !p.extra), fin = gridPts.filter(p => p.est !== null);
       const notes = [];
       if (this.bs.state !== 'found') notes.push('Blind spot not located: fixation monitoring was off for this eye.');
       const sgn = o.eye === 'R' ? 1 : -1;
       const temp = fin.filter(p => p.x * sgn >= 9 && p.x * sgn <= 21 && Math.abs(p.y) <= 9);
       if (temp.length && temp.filter(p => p.flag === 'floor').length / temp.length >= 0.75)
         notes.push('Temporal field around the blind spot is at floor: the blind-spot method cannot detect fixation loss here.');
-      if (fin.length < pts.length) notes.push('Test incomplete: ' + fin.length + ' of ' + pts.length + ' points finished.');
+      if (fin.length < gridPts.length) notes.push('Test incomplete: ' + fin.length + ' of ' + gridPts.length + ' points finished.');
+      if (this.bs.remaps) notes.push('Blind spot was re-located ' + this.bs.remaps + ' time' + (this.bs.remaps > 1 ? 's' : '') + ' after consecutive fixation losses.');
+      if (c.headVoid) notes.push(c.headVoid + ' presentation' + (c.headVoid > 1 ? 's were' : ' was') + ' repeated because the head was moving.');
+      if (this.prior) notes.push('Started from the previous test (' + (o.priorSource || 'unknown date') + '): biased toward "no change".');
+      let bsMap = null;
+      if (o.pattern === 'BS') { const f = fin.filter(p => p.flag === 'floor'); bsMap = { areaDeg2: f.length * 4, cx: f.length ? +(f.reduce((a, p) => a + p.x, 0) / f.length).toFixed(1) : null, cy: f.length ? +(f.reduce((a, p) => a + p.y, 0) / f.length).toFixed(1) : null }; }
       const settings = {}; for (const k of Object.keys(DEFAULTS)) settings[k] = o[k];
       return {
         label: 'home VR perimetry, uncalibrated, not a medical device', units: 'nominal dB, uncalibrated',
         version: 1, eye: o.eye, pattern: o.pattern, practice: this.practice, startedAt: this.startedAt, durationMs: Math.round(this.activeMs),
-        settings, sizeDeg: this.sizeDeg, floorDb: lo, brightestDb: +this.bright.toFixed(2), complete: fin.length === pts.length,
+        settings, sizeDeg: this.sizeDeg, floorDb: lo, brightestDb: +this.bright.toFixed(2), complete: fin.length === gridPts.length,
+        strategy: o.screen ? 'screen' : o.fast ? 'fast' : 'standard', priorSource: this.prior ? (o.priorSource || null) : null, bsMap,
+        nRetested: pts.filter(p => p.retest).length, nExtra: pts.filter(p => p.extra).length,
         points: pts,
         meanSensitivity: fin.length ? +(fin.reduce((a, p) => a + Math.max(lo, p.est), 0) / fin.length).toFixed(2) : null,
         nFloor: fin.filter(p => p.flag === 'floor').length, nCeil: fin.filter(p => p.flag === 'ceil').length,
         presentations: c.trials, zestPresentations: c.zest,
         reliability: { fixationLosses: c.flPos, fixationTrials: c.fl, falsePos: c.fpPos, falsePosTrials: c.fp,
-                       falseNeg: c.fnPos, falseNegTrials: c.fn, untimely: c.untimely,
+                       falseNeg: c.fnPos, falseNegTrials: c.fn, untimely: c.untimely, headVoided: c.headVoid, maxHeadSpeed: Math.round(this.maxHeadSpeed),
                        medianRtMs: this.rts.length ? Math.round(this.rts.slice().sort((a, b) => a - b)[this.rts.length >> 1]) : null },
-        blindSpot: { state: this.bs.state, x: this.bs.x, y: this.bs.y },
+        blindSpot: { state: this.bs.state, x: this.bs.x, y: this.bs.y, remaps: this.bs.remaps },
         practiceSeen: c.practiceSeen, practiceN: c.practiceN,
         notes, trials: this.log,
       };
@@ -262,20 +375,21 @@
       this.eyes = s.eyes || ['R', 'L'];
       this.notice = '';
       this.stages = [];
-      const msg = (text) => this.stages.push({ type: 'msg', text });
-      const test = (eye, practiceRun) => this.stages.push({ type: 'test', test: new EyeTest(Object.assign({}, s, { eye, practiceRun, seed: s.seed === undefined ? undefined : s.seed + this.stages.length })) });
-      msg('Home visual field test\nUncalibrated. Not a medical device.\n\nHeadset brightness at MAXIMUM. Dark, quiet room.\nKeep both eyes open. Look at the orange dot the whole time.\nPress the trigger (or pinch) whenever you see a flash anywhere.\nYou will miss many flashes. That is expected.\nGrip button pauses.\n\nPress trigger to continue.');
+      const msg = (text, say) => this.stages.push({ type: 'msg', text, say });   // say: what is spoken, shorter than the panel
+      const test = (eye, practiceRun) => this.stages.push({ type: 'test', test: new EyeTest(Object.assign({}, s, { eye, practiceRun, pattern: practiceRun ? '30-2' : s.pattern, priorMap: s.priorMaps ? s.priorMaps[eye] : null, priorSource: s.priorSources ? s.priorSources[eye] : null, seed: s.seed === undefined ? undefined : s.seed + this.stages.length })) });
+      msg('Home visual field test\nUncalibrated. Not a medical device.\n\nHeadset brightness at MAXIMUM. Dark, quiet room.\nKeep both eyes open. Look at the orange dot the whole time.\nPress the trigger (or pinch) whenever you see a flash anywhere.\nYou will miss many flashes. That is expected.\nGrip button pauses.\n\nPress trigger to continue.',
+          'Welcome. Check the headset brightness is at maximum. Keep both eyes open, and look at the orange dot the whole time. Press the trigger whenever you see a flash. Press the trigger now to continue.');
       this.eyes.forEach((eye, i) => {
-        if (i > 0) msg('Rest. Close your eyes for a minute.\n\nPress trigger when ready for the ' + EYE_NAME[eye] + ' eye.');
+        if (i > 0) msg('Rest. Close your eyes for a minute.\n\nPress trigger when ready for the ' + EYE_NAME[eye] + ' eye.', 'Time for a rest. Press the trigger when you are ready for the ' + EYE_NAME[eye].toLowerCase() + ' eye.');
         if (i === 0 && s.practice) {
-          msg('Practice, ' + EYE_NAME[eye] + ' eye. About 40 seconds.\n\nPress trigger to start.');
+          msg('Practice, ' + EYE_NAME[eye] + ' eye. About 40 seconds.\n\nPress trigger to start.', 'Practice round, ' + EYE_NAME[eye].toLowerCase() + ' eye. Press the trigger to start.');
           test(eye, true);
-          this.stages.push({ type: 'msg', text: null, practiceSummary: true });
+          this.stages.push({ type: 'msg', text: null, practiceSummary: true, say: 'Practice finished. Press the trigger to continue.' });
         }
-        msg(EYE_NAME[eye] + ' eye test. About ' + (s.fast ? 6 : 9) + ' minutes.\nThe flashes appear to your ' + EYE_NAME[eye] + ' eye only.\nKeep looking at the orange dot.\n\nPress trigger to start.');
+        msg(EYE_NAME[eye] + ' eye test. About ' + (s.screen ? 3 : s.fast ? 7 : 10) + ' minutes.\nThe flashes appear to your ' + EYE_NAME[eye] + ' eye only.\nKeep looking at the orange dot.\n\nPress trigger to start.', EYE_NAME[eye][0] + EYE_NAME[eye].slice(1).toLowerCase() + ' eye test. Keep looking at the orange dot. Press the trigger to start.');
         test(eye, false);
       });
-      msg('Finished. Take the headset off.\n\nPress trigger to exit.');
+      msg('Finished. Take the headset off.\n\nPress trigger to exit.', 'All done. You can take the headset off.');
       this.i = 0; this.t0 = null; this.userPaused = false; this.hidden = false; this.done = false;
     }
     get stage() { return this.stages[this.i]; }
@@ -288,11 +402,11 @@
         let text = st.text;
         if (st.practiceSummary) { const r = this.stages[this.i - 1].test.c; text = 'Practice done: you responded to ' + r.practiceSeen + ' of ' + r.practiceN + ' flashes.\n\nPress trigger to continue.'; }
         if (this.i === 0 && this.notice) text += '\n\n' + this.notice;
-        return { done: false, message: text, stim: null, fixation: false, eye: null };
+        return { done: false, message: text, say: st.say, stim: null, fixation: false, eye: null };
       }
       const out = st.test.frame(t);
       if (out.done) { this._advance(t); return this.frame(t); }
-      if (this.userPaused || this.hidden) { out.message = 'Paused (' + Math.round(100 * st.test.progress) + '% done).\n\nGrip button to resume.'; out.fixation = false; }
+      if (this.userPaused || this.hidden) { out.message = 'Paused (' + Math.round(100 * st.test.progress) + '% done).\n\nGrip button to resume.'; out.say = 'Paused.'; out.fixation = false; }
       else out.message = null;
       return out;
     }
@@ -307,8 +421,31 @@
       if (this.userPaused || this.hidden) st.test.pause(); else st.test.resume(t);
     }
     squeeze(t) { if (this.done || this.stage.type !== 'test') return; this.userPaused = !this.userPaused; this._applyPause(t); }
+    setHeadSpeed(v) { const st = this.stage; if (st && st.type === 'test') st.test.headSpeed = v; }
     setVisible(v, t) { this.hidden = !v; if (!v) this.userPaused = true; if (!this.done) this._applyPause(t); }  // stays paused until grip
     results() { return this.stages.filter(s => s.type === 'test' && !s.test.practice && s.test.startedAt).map(s => s.test.results()); }
+  }
+
+  // ---- display check: does a fine black/white pattern match the grey the transfer function predicts? ----
+  const CAL_GAMMAS = [1.8, 2.0, 'srgb', 2.4, 2.6];
+  const CAL_PAGES = [{ frac: 1 / 2, pat: [2, 0] }, { frac: 1 / 4, pat: [2, 2] }, { frac: 1 / 9, pat: [3, 3] }];   // fraction of white pixels
+  class Calibration {
+    constructor() { this.page = 0; this.sel = 2; this.picks = []; this.done = false; this.t0 = null; this.s = { peak: 100, gamma: 'srgb', pattern: '30-2' }; }
+    frame(t) {
+      if (this.t0 === null) this.t0 = t;
+      if (this.done) return { done: true, message: null, stim: null, fixation: false, eye: null };
+      const pg = CAL_PAGES[this.page];
+      return { done: false, stim: null, fixation: false, eye: null, messageTop: true, say: 'Display check, ' + (this.page + 1) + ' of ' + CAL_PAGES.length + '. Choose the tile where the top and bottom look equally bright.',
+               message: 'Display check ' + (this.page + 1) + ' of ' + CAL_PAGES.length + '\nEach tile has a fine pattern on top and plain grey below. Choose the tile where both halves look equally bright. Squinting helps.\nTrigger: next tile. Grip: confirm.',
+               calib: { sel: this.sel, pat: pg.pat, tiles: CAL_GAMMAS.map((g, i) => ({ x: (i - 2) * 6, y: -6, half: 2.3, level: encode(pg.frac, g), gamma: g })) } };
+    }
+    press(t) { if (!this.done && t - this.t0 > 300) this.sel = (this.sel + 1) % CAL_GAMMAS.length; }
+    squeeze(t) { if (this.done || t - this.t0 < 600) return; this.picks.push(CAL_GAMMAS[this.sel]); this.page++; this.sel = 2; this.t0 = t; if (this.page >= CAL_PAGES.length) this.done = true; }
+    setVisible() {} setHeadSpeed() {}
+    results() {
+      const p = this.picks, complete = p.length === CAL_PAGES.length, agree = complete && p.every(g => g === p[0]);
+      return { picks: p, complete, agree, gamma: agree ? p[0] : null, levels: CAL_PAGES.map(g => g.frac) };
+    }
   }
 
   // ---- simulation support ----
@@ -339,6 +476,6 @@
   }
   function inBlindSpot(x, y, eye, ax, ay) { const b = blindSpotNominal(eye); return ((x - b.x) / (ax || 2.75)) ** 2 + ((y - b.y) / (ay || 3.75)) ** 2 <= 1; }
 
-  return { DEFAULTS, BG_CD, DB_MAX, GOLDMANN, grid, blindSpotNominal, hill, Zest, EyeTest, Session, mulberry32, Phi,
+  return { DEFAULTS, BG_CD, DB_MAX, GOLDMANN, SPACING, grid, isSeed, Screen, Calibration, encode, decode, blindSpotNominal, hill, Zest, EyeTest, Session, mulberry32, Phi,
            dbToDeltaCd, deltaCdToDb, brightestDb, floorDb, srgbEncode, srgbDecode, hensonSd, makeObserver, runVirtual, inBlindSpot };
 });

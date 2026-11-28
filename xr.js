@@ -14,11 +14,18 @@
   const FS = `#version 300 es
   precision highp float;
   in vec2 vP; out vec4 o;
-  uniform int uMode;            // 0 stimulus (luminance increment, dithered), 1 dot, 2 ring
-  uniform float uBgLin, uBgEnc, uDelta, uSeed; uniform vec3 uColor;
-  float enc(float l) { return l <= 0.0031308 ? 12.92 * l : 1.055 * pow(l, 1.0 / 2.4) - 0.055; }
+  uniform int uMode;            // 0 stimulus (luminance increment, dithered), 1 dot, 2 ring, 3 display-check tile
+  uniform float uBgLin, uBgEnc, uDelta, uSeed, uGamma; uniform vec3 uColor; uniform ivec2 uPat;
+  float enc(float l) { if (uGamma > 0.0) return pow(max(l, 0.0), 1.0 / uGamma); return l <= 0.0031308 ? 12.92 * l : 1.055 * pow(l, 1.0 / 2.4) - 0.055; }
   float hash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
   void main() {
+    if (uMode == 3) {   // top half: black/white pixel pattern; bottom half: the solid grey it should match
+      if (max(abs(vP.x), abs(vP.y)) > 1.0) discard;
+      ivec2 fc = ivec2(gl_FragCoord.xy);
+      bool on = uPat.y == 0 ? ((fc.x + fc.y) % 2 == 0) : (fc.x % uPat.x == 0 && fc.y % uPat.y == 0);
+      float v = vP.y > 0.0 ? (on ? 1.0 : 0.0) : uDelta;
+      o = vec4(v, v, v, 1.0); return;
+    }
     float r = length(vP), w = fwidth(r);
     float a = uMode == 2 ? 1.0 - smoothstep(0.1 - w, 0.1 + w, abs(r - 0.9)) : 1.0 - smoothstep(1.0 - w, 1.0 + w, r);
     if (a <= 0.0) discard;
@@ -74,17 +81,61 @@
     return info;
   }
 
-  async function run(settings, onDone, onError) {
+  // Sound: a tick per response, a two-note chime and (where available) speech when a prompt appears.
+  function makeAudio(on) {
+    const synth = window.speechSynthesis || null;
+    // Best installed English voice: neural/natural/enhanced voices first, then Google or Siri, then any local English voice.
+    let voice = null;
+    const pickVoice = () => {
+      if (voice || !synth) return voice;
+      let best = null, bs = -1;
+      for (const v of synth.getVoices()) {
+        if (!/^en[-_]/i.test(v.lang)) continue;
+        let sc = 1;
+        if (/natural|neural|premium|enhanced|wavenet|studio/i.test(v.name)) sc += 8;
+        if (/google|siri|samantha|ava|allison|daniel|karen|serena/i.test(v.name)) sc += 4;
+        if (/en[-_](US|GB)/i.test(v.lang)) sc += 1;
+        if (/compact|espeak|novelty|whisper|bells|bad news|albert|zarvox|trinoids|bubbles|boing|cellos|organ|jester|wobble|superstar|junior|ralph|fred|kathy/i.test(v.name)) sc -= 6;
+        if (sc > bs) { bs = sc; best = v; }
+      }
+      voice = best; return voice;
+    };
+    try { if (synth) { pickVoice(); synth.addEventListener('voiceschanged', () => { voice = null; pickVoice(); }); } } catch (e) { /* ignore */ }
+    let ctx = null;
+    try { if (on) ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { ctx = null; }
+    const beep = (f, ms, gain, delay) => { if (!ctx) return; try {
+      const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + (delay || 0);
+      o.frequency.value = f; g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0001, t + ms / 1000);
+      o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t + ms / 1000 + 0.02); } catch (e) { /* no audio */ } };
+    return {
+      tick: () => beep(880, 40, 0.08),
+      chime: () => { beep(523, 160, 0.12); beep(784, 220, 0.12, 0.16); },
+      say: (text) => { try {
+        if (!on || !text || !synth) return;
+        synth.cancel();
+        for (const part of text.match(/[^.!?]+[.!?]*/g) || [text]) {   // sentence by sentence: steadier pacing, and long utterances get cut off in Chromium
+          const u = new SpeechSynthesisUtterance(part.trim()); const v = pickVoice();
+          if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-US';
+          u.rate = 0.92; u.pitch = 1; u.volume = 0.9; synth.speak(u);
+        }
+      } catch (e) { /* no speech */ } },
+      voiceName: () => { const v = pickVoice(); return v ? v.name : null; },
+      close: () => { try { if (ctx) ctx.close(); if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { /* ignore */ } },
+    };
+  }
+  function run(settings, onDone, onError) { const audio = makeAudio(settings.audio !== false); return start(new VF.Session(settings), audio, onDone, onError); }
+  function calibrate(onDone, onError) { return start(new VF.Calibration(), makeAudio(true), onDone, onError); }
+
+  async function start(sess, audio, onDone, onError) {
     let xr;
     try {
       if (!navigator.xr) throw new Error('WebXR not available in this browser (needs HTTPS or localhost, and a VR headset browser).');
       if (!(await navigator.xr.isSessionSupported('immersive-vr'))) throw new Error('immersive-vr sessions are not supported here.');
       xr = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['hand-tracking'] });
     } catch (e) { onError(e); return; }
-    const sess = new VF.Session(settings);
-    const info = { fixedFoveation: null, framebufferScale: null, views: {}, error: null };
+    const info = { voice: audio.voiceName(), fixedFoveation: null, framebufferScale: null, views: {}, error: null };
     let finished = false;
-    const finish = () => { if (finished) return; finished = true; onDone(sess.results(), info, sess); };
+    const finish = () => { if (finished) return; finished = true; audio.close(); onDone(sess.results(), info, sess); };
     try {
       const canvas = document.createElement('canvas');
       const gl = canvas.getContext('webgl2', { xrCompatible: true, antialias: false, alpha: false, depth: false });
@@ -96,6 +147,8 @@
       info.framebufferScale = scale;
       xr.updateRenderState({ baseLayer: layer, depthNear: 0.1, depthFar: 100 });
       const space = await xr.requestReferenceSpace('viewer');   // head-locked: views are relative to the head
+      let world = null; try { world = await xr.requestReferenceSpace('local'); } catch (e) { world = null; }   // only to measure head motion
+      info.headTracking = !!world;
 
       const stimP = program(gl, VS, FS), textP = program(gl, TVS, TFS);
       const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
@@ -104,18 +157,18 @@
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.DITHER);
 
-      const peak = sess.s.peak;
-      const bgEnc = Math.round(VF.srgbEncode(VF.BG_CD / peak) * 255) / 255, bgLin = VF.srgbDecode(bgEnc);
+      const peak = sess.s.peak, gamma = sess.s.gamma, uGamma = gamma && gamma !== 'srgb' ? +gamma : 0;
+      const bgEnc = Math.round(VF.encode(VF.BG_CD / peak, gamma) * 255) / 255, bgLin = VF.decode(bgEnc, gamma);
       const tcv = document.createElement('canvas'); tcv.width = 1024; tcv.height = 640;
       const tctx = tcv.getContext('2d'); const tex = gl.createTexture(); let texMsg = null;
-      const setText = (msg) => {   // first line is a title; shown between phases only
+      const setText = (msg, top) => {   // first line is a title; shown between phases only
         const g = Math.round(bgEnc * 255); tctx.fillStyle = `rgb(${g},${g},${g})`; tctx.fillRect(0, 0, 1024, 640);
         tctx.fillStyle = `rgb(${g + 14},${g + 14},${g + 16})`; tctx.beginPath(); if (tctx.roundRect) tctx.roundRect(12, 12, 1000, 616, 36); else tctx.rect(12, 12, 1000, 616); tctx.fill();
         tctx.textBaseline = 'top';
         const nl = msg.indexOf('\n'), title = nl < 0 ? msg : msg.slice(0, nl), body = nl < 0 ? '' : msg.slice(nl + 1).replace(/^\n+/, '');
         tctx.font = '600 46px system-ui, sans-serif'; const tl = wrapText(tctx, title, 900);
         tctx.font = '32px system-ui, sans-serif'; const bl = body ? wrapText(tctx, body, 900) : [];
-        let y = Math.max(40, 320 - (tl.length * 58 + 26 + bl.length * 44) / 2);
+        let y = top ? 40 : Math.max(40, 320 - (tl.length * 58 + 26 + bl.length * 44) / 2);
         tctx.fillStyle = 'rgb(255,160,70)'; tctx.fillRect(62, y + 6, 6, tl.length * 58 - 14);
         tctx.fillStyle = 'rgb(240,240,240)'; tctx.font = '600 46px system-ui, sans-serif';
         for (const l of tl) { tctx.fillText(l, 88, y); y += 58; }
@@ -131,14 +184,15 @@
         gl.uniformMatrix4fv(u.uProj, false, view.projectionMatrix); gl.uniformMatrix3fv(u.uRot, false, rot);
         gl.uniform3fv(u.uDir, dirOf(x, y)); gl.uniform1f(u.uTan, Math.tan(radiusDeg * D2R));
         gl.uniform1i(u.uMode, mode); gl.uniform1f(u.uBgLin, bgLin); gl.uniform1f(u.uBgEnc, bgEnc);
-        gl.uniform1f(u.uDelta, delta); gl.uniform1f(u.uSeed, seed); gl.uniform3fv(u.uColor, color);
+        gl.uniform1f(u.uDelta, delta); gl.uniform1f(u.uSeed, seed); gl.uniform3fv(u.uColor, color); gl.uniform1f(u.uGamma, uGamma);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       };
 
       let lastT = 0, lastPerf = performance.now(), frameNo = 0;
       const now = () => lastT + (performance.now() - lastPerf);   // press time on the frame clock
       const buzz = (src) => { try { const h = src && src.gamepad && src.gamepad.hapticActuators; if (h && h[0]) h[0].pulse(0.4, 30); } catch (e) { /* no haptics */ } };
-      xr.addEventListener('selectstart', (ev) => { sess.press(now()); buzz(ev.inputSource); });
+      xr.addEventListener('selectstart', (ev) => { sess.press(now()); buzz(ev.inputSource); audio.tick(); });
+      let prevQ = null, prevT = 0;
       xr.addEventListener('squeezestart', () => sess.squeeze(now()));
       xr.addEventListener('visibilitychange', () => sess.setVisible(xr.visibilityState === 'visible', now()));
       xr.addEventListener('end', finish);
@@ -148,6 +202,13 @@
         try {
           lastT = t; lastPerf = performance.now(); frameNo++;
           const pose = frame.getViewerPose(space);
+          if (world) {   // head angular speed, deg/s, from the change in orientation since the last frame
+            const hp = frame.getViewerPose(world), q = hp && hp.transform && hp.transform.orientation;
+            if (q) {
+              if (prevQ && t > prevT) { const d = Math.min(1, Math.abs(q.x * prevQ.x + q.y * prevQ.y + q.z * prevQ.z + q.w * prevQ.w)); sess.setHeadSpeed(2 * Math.acos(d) / D2R / ((t - prevT) / 1000)); }
+              prevQ = { x: q.x, y: q.y, z: q.z, w: q.w }; prevT = t;
+            }
+          }
           const out = sess.frame(t);
           VFXR.lastOut = out;
           if (out.done) { xr.end(); return; }
@@ -156,7 +217,7 @@
           gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
           gl.clearColor(bgEnc, bgEnc, bgEnc, 1); gl.clear(gl.COLOR_BUFFER_BIT);
           gl.bindVertexArray(vao);
-          if (out.message && out.message !== texMsg) setText(out.message);
+          if (out.message && out.message !== texMsg) { if (!out.calib || out.message.slice(0, 16) !== (texMsg || '').slice(0, 16)) { audio.chime(); audio.say(out.say || out.message.split('\n')[0]); } setText(out.message, out.messageTop); }
           for (const view of pose.views) {
             const vp = layer.getViewport(view); gl.viewport(vp.x, vp.y, vp.width, vp.height);
             const eye = view.eye === 'left' ? 'L' : view.eye === 'right' ? 'R' : null;
@@ -173,6 +234,13 @@
               gl.useProgram(textP.p); gl.uniformMatrix4fv(textP.u.uProj, false, view.projectionMatrix); gl.uniformMatrix4fv(textP.u.uView, false, vm);
               gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(textP.u.uTex, 0);
               gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+              if (out.calib) {
+                gl.useProgram(stimP.p); gl.uniform2i(stimP.u.uPat, out.calib.pat[0], out.calib.pat[1]);
+                out.calib.tiles.forEach((tl, i) => {
+                  disc(view, rot, tl.x, tl.y, tl.half / 1.15, 3, tl.level, [1, 1, 1], 0);
+                  if (i === out.calib.sel) disc(view, rot, tl.x, tl.y - tl.half - 1.2, 0.5, 1, 0, [1.0, 0.5, 0.05], 0);
+                });
+              }
               continue;
             }
             const tested = eye === null || eye === out.eye;
@@ -189,5 +257,5 @@
     } catch (e) { info.error = String(e && e.stack || e); try { await xr.end(); } catch (_) { /* already ended */ } finish(); onError(e); }
   }
 
-  window.VFXR = { run, viewInfo, dirOf, lastOut: null };
+  window.VFXR = { run, calibrate, viewInfo, dirOf, lastOut: null };
 })();

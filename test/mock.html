@@ -13,11 +13,13 @@ const views = [
   { eye: 'left', projectionMatrix: persp(rad(54), rad(40), rad(44), rad(55)), transform: { inverse: { matrix: viewMat(rad(2), 0.032) } } },
   { eye: 'right', projectionMatrix: persp(rad(40), rad(54), rad(44), rad(55)), transform: { inverse: { matrix: viewMat(rad(-2), -0.032) } } },
 ];
+// head: slow drift, plus a fast shake for a while (should void some trials)
+let yaw = 0; function headQ(s) { yaw += (n > 2500 && n < 2700 ? 0.12 : 0.0005); return { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) }; }
 class FakeSession extends EventTarget {
   constructor() { super(); this.visibilityState = 'visible'; this.t = 0; this.ended = false; }
   updateRenderState(s) { this.layer = s.baseLayer; }
-  async requestReferenceSpace() { return {}; }
-  requestAnimationFrame(cb) { setTimeout(() => { if (this.ended) return; this.t += SPEED; observer(this); cb(this.t, { getViewerPose: () => ({ views }) }); pixelCheck(this); }, 1); }
+  async requestReferenceSpace(kind) { return { kind }; }
+  requestAnimationFrame(cb) { setTimeout(() => { if (this.ended) return; this.t += SPEED; observer(this); cb(this.t, { getViewerPose: (sp) => ({ views, transform: { orientation: headQ(this) } }) }); pixelCheck(this); }, 1); }
   async end() { this.ended = true; this.dispatchEvent(new Event('end')); }
 }
 window.XRWebGLLayer = class { constructor(s, gl) { this.gl = gl; this.framebuffer = null; this.fixedFoveation = 1; gl.canvas.width = 2048; gl.canvas.height = 1024; }
@@ -30,6 +32,7 @@ let lastId, pressAt = null, n = 0, glErr = 0, stimPix = 0, otherEyePix = 0;
 function observer(s) {
   const o = VFXR.lastOut; n++;
   if (!o) return;
+  if (o.calib) { if (n % 20 === 0) s.dispatchEvent(new Event(n % 60 === 0 ? 'squeezestart' : 'selectstart')); return; }
   if (o.message) { if (n % 30 === 0) s.dispatchEvent(new Event(o.message.startsWith('Paused') ? 'squeezestart' : 'selectstart')); return; }
   if (n === 2000) s.dispatchEvent(new Event('squeezestart'));
   if (n === 3000) { s.visibilityState = 'hidden'; s.dispatchEvent(new Event('visibilitychange')); s.visibilityState = 'visible'; s.dispatchEvent(new Event('visibilitychange')); }
@@ -61,9 +64,14 @@ function pixelCheck(s) {
 </script>
 <script src="../xr.js"></script>
 <script>
+const calPicks = new Promise(res => {
+  if (!location.hash.includes('cal')) return res(null);
+  VFXR.calibrate((r, info) => res({ picks: r.picks, agree: r.agree, gamma: r.gamma, calError: info.error }), e => res('CALERROR ' + e));
+});
+calPicks.then(cal => { n = 0; lastId = undefined; VFXR.lastOut = null;
 VFXR.run({ pattern: '30-2', fast: true, practice: true, seed: 3 }, (results, info) => {
-  const sum = results.map(r => ({ eye: r.eye, complete: r.complete, pres: r.presentations, floor: r.nFloor, ms: r.meanSensitivity, bs: r.blindSpot, rel: r.reliability,
+  const sum = results.map(r => ({ eye: r.eye, complete: r.complete, pres: r.presentations, floor: r.nFloor, ms: r.meanSensitivity, bs: r.blindSpot, rel: r.reliability, retested: r.nRetested, extra: r.nExtra, notes: r.notes,
     rightFloor: r.points.filter(p => p.x > 0 && p.flag === 'floor').length, leftFloor: r.points.filter(p => p.x < 0 && p.flag === 'floor').length }));
-  document.getElementById('out').textContent = 'MOCKDONE ' + JSON.stringify({ sum, info, glErr, checks, wrongEye, noStim, dimSeen, maxPosErrPx: +maxPosErr.toFixed(2) }, null, 1);
-}, e => { document.getElementById('out').textContent = 'MOCKERROR ' + (e.stack || e); });
+  document.getElementById('out').textContent = 'MOCKDONE ' + JSON.stringify({ cal, sum, info, glErr, checks, wrongEye, noStim, dimSeen, maxPosErrPx: +maxPosErr.toFixed(2) }, null, 1);
+}, e => { document.getElementById('out').textContent = 'MOCKERROR ' + (e.stack || e); }); });
 </script>

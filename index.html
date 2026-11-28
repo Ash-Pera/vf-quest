@@ -59,6 +59,9 @@
   .tile .k { font-size: .74rem; color: var(--dim); } .tile .v { font-size: 1.3rem; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.25; } .tile .v small { font-size: .8rem; font-weight: 400; color: var(--dim); }
   .maps { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
   .maps figure { margin: 0; } .maps figure:empty { display: none; }
+  .regions { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0 0 14px; font-size: .9rem; color: var(--dim); font-variant-numeric: tabular-nums; } .regions b { color: var(--fg); font-weight: 600; }
+  .histctl { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; font-size: .9rem; color: var(--dim); }
+  #slopes { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin: 4px 0 16px; } #slopes:empty { display: none; } #slopes figure { margin: 0; } #slopes svg { width: 100%; height: auto; background: var(--map); border: 1px solid var(--line); border-radius: 10px; display: block; }
   .maps svg { width: 100%; height: auto; background: var(--map); border: 1px solid var(--line); border-radius: 10px; display: block; }
   figcaption { font-size: .78rem; color: var(--dim); margin-top: 6px; }
   .note { color: var(--warn); font-size: .92rem; margin: 12px 0 0; } .note::before { content: "⚠ "; }
@@ -92,19 +95,25 @@
       <label><input type="radio" name="eyes" value="R,L" checked><span>R → L</span></label><label><input type="radio" name="eyes" value="L,R"><span>L → R</span></label>
       <label><input type="radio" name="eyes" value="R"><span>R only</span></label><label><input type="radio" name="eyes" value="L"><span>L only</span></label></div></div>
     <div class="field"><span>Pattern</span><div class="seg">
-      <label><input type="radio" name="pattern" value="30-2" checked><span>30-2 · 76 points</span></label><label><input type="radio" name="pattern" value="24-2"><span>24-2 · 54 points</span></label></div></div>
+      <label><input type="radio" name="pattern" value="30-2" checked><span>30-2</span></label><label><input type="radio" name="pattern" value="24-2"><span>24-2</span></label><label><input type="radio" name="pattern" value="10-2"><span>10-2</span></label><label><input type="radio" name="pattern" value="BS"><span>Blind spot</span></label></div>
+      <div class="hint">10-2: central 10° at 2° spacing. Blind spot: dense map around 15° temporal (screening is enough for its outline).</div></div>
     <div class="field"><span>Stimulus size</span><div class="seg">
       <label><input type="radio" name="size" value="III" checked><span>III · 0.43°</span></label><label><input type="radio" name="size" value="V"><span>V · 1.72°</span></label></div>
       <div class="hint">III matches the clinic test. V reaches deeper into damaged areas.</div></div>
     <div class="field"><span>Strategy</span><div class="seg">
-      <label><input type="radio" name="fast" value="0" checked><span>Standard</span></label><label><input type="radio" name="fast" value="1"><span>Fast</span></label></div>
-      <div class="hint">About 10 or 7 minutes per eye.</div></div>
+      <label><input type="radio" name="strategy" value="standard" checked><span>Standard</span></label><label><input type="radio" name="strategy" value="fast"><span>Fast</span></label><label><input type="radio" name="strategy" value="screen"><span>Screening</span></label></div>
+      <div class="hint">About 11, 8 or 2–4 minutes per eye. Screening only sorts points into seen, reduced and not seen.</div></div>
     <div class="field"><span>Assumed peak luminance, cd/m²</span><input id="peak" type="number" min="50" max="1000" step="5" value="100">
       <div class="hint">Sets the dB scale. Keep it the same between tests.</div></div>
+    <div class="field"><span>Display transfer function</span><select id="gamma"><option value="srgb">sRGB (default)</option><option value="1.8">gamma 1.8</option><option value="2">gamma 2.0</option><option value="2.4">gamma 2.4</option><option value="2.6">gamma 2.6</option></select>
+      <button id="cal" style="margin-left:6px">Display check in headset</button><div class="hint" id="calres">Checks by eye that a fine black-and-white pattern matches the grey it should. About a minute.</div></div>
     <div class="field"><span>Options</span>
       <label class="switch"><input id="practice" type="checkbox" checked>Practice run first</label>
       <label class="switch"><input id="fixBinocular" type="checkbox">Fixation dot in both eyes</label>
-      <label class="switch"><input id="fixLarge" type="checkbox">Large fixation ring (central scotoma)</label></div>
+      <label class="switch"><input id="fixLarge" type="checkbox">Large fixation ring (central scotoma)</label>
+      <label class="switch"><input id="refineEdges" type="checkbox" checked>Refine defect edges (2° points, adds 1–3 min)</label>
+      <label class="switch"><input id="priorFromLast" type="checkbox">Start from my last test (shorter, biased to "no change")</label>
+      <label class="switch"><input id="audio" type="checkbox" checked>Sound and spoken prompts</label></div>
   </div>
   <div class="start">
     <ul class="checks"><li>Headset brightness at maximum</li><li>Dark, quiet room; same lens spacing as last time</li><li>Both eyes open, no patch. Trigger or pinch = seen, grip = pause</li></ul>
@@ -119,7 +128,7 @@
 
 <section id="history" class="noprint">
 <h2>History <span style="text-transform:none;letter-spacing:0;font-weight:400">· stored in this browser only</span></h2>
-<div class="card"><div id="trend"></div><div id="hist"></div>
+<div class="card"><div class="histctl">Trend of <select id="trendMetric"><option value="all">whole field</option><option value="left">left half</option><option value="right">right half</option><option value="upper">upper half</option><option value="lower">lower half</option></select> for pattern <select id="trendPattern"></select></div><div id="trend"></div><div id="slopes"></div><div id="hist"></div>
 <div class="histbar"><button id="expAll">Export all (JSON)</button><span class="file"><button tabindex="-1">Import JSON</button><input id="imp" type="file" accept=".json" aria-label="Import JSON"></span></div></div>
 </section>
 </main>
@@ -142,51 +151,111 @@ function download(name, text, type) {
   document.body.appendChild(a); a.click(); a.remove();
 }
 function settingsFromForm() {
-  return { eyes: radio('eyes').split(','), pattern: radio('pattern'), size: radio('size'), fast: radio('fast') === '1',
-           peak: +$('peak').value || 100, practice: $('practice').checked, fixBinocular: $('fixBinocular').checked, fixLarge: $('fixLarge').checked };
+  const g = $('gamma').value;
+  const s = { eyes: radio('eyes').split(','), pattern: radio('pattern'), size: radio('size'), fast: radio('strategy') === 'fast', screen: radio('strategy') === 'screen',
+              peak: +$('peak').value || 100, gamma: g === 'srgb' ? 'srgb' : +g };
+  for (const k of TOGGLES) s[k] = $(k).checked;
+  if (s.priorFromLast) {   // most recent real, complete threshold test with the same eye, pattern and size
+    s.priorMaps = {}; s.priorSources = {};
+    for (const eye of s.eyes) {
+      const b = loadHist().filter(r => r.eye === eye && r.pattern === s.pattern && r.settings.size === s.size && r.complete && !r.simulated && r.strategy !== 'screen').sort((a, c) => a.startedAt < c.startedAt ? 1 : -1)[0];
+      if (b) { s.priorMaps[eye] = b.points; s.priorSources[eye] = new Date(b.startedAt).toLocaleDateString(); }
+    }
+  }
+  return s;
 }
-function rememberSettings() { try { const s = settingsFromForm(); s.eyes = s.eyes.join(','); s.fast = s.fast ? '1' : '0'; localStorage.setItem(SKEY, JSON.stringify(s)); } catch (e) { /* private mode */ } }
+const TOGGLES = ['practice', 'fixBinocular', 'fixLarge', 'refineEdges', 'priorFromLast', 'audio'];
+function rememberSettings() { try { const s = { eyes: radio('eyes'), pattern: radio('pattern'), size: radio('size'), strategy: radio('strategy'), peak: $('peak').value, gamma: $('gamma').value }; for (const k of TOGGLES) s[k] = $(k).checked; localStorage.setItem(SKEY, JSON.stringify(s)); } catch (e) { /* private mode */ } }
 function restoreSettings() {
   try {
     const s = JSON.parse(localStorage.getItem(SKEY) || 'null'); if (!s) return;
-    for (const k of ['eyes', 'pattern', 'size', 'fast']) { const el = document.querySelector(`input[name=${k}][value="${s[k]}"]`); if (el) el.checked = true; }
+    for (const k of ['eyes', 'pattern', 'size', 'strategy']) { const el = document.querySelector(`input[name=${k}][value="${s[k]}"]`); if (el) el.checked = true; }
     if (s.peak) $('peak').value = s.peak;
-    for (const k of ['practice', 'fixBinocular', 'fixLarge']) if (typeof s[k] === 'boolean') $(k).checked = s[k];
+    if (s.gamma) $('gamma').value = s.gamma;
+    for (const k of TOGGLES) if (typeof s[k] === 'boolean') $(k).checked = s[k];
   } catch (e) { /* ignore */ }
 }
 const shown = p => p.est === null ? '·' : p.flag === 'floor' ? '<' + p.floor : p.flag === 'ceil' ? '≥40' : String(Math.round(p.est));
 
-// One field map as SVG. mode: 'num' | 'grey' | 'diff'
-function mapSvg(r, mode, base) {
-  const S = 7, W = 60 * S + 40, c = v => 20 + (v + 30) * S, cy = v => 20 + (30 - v) * S;
-  let h = `<svg viewBox="0 0 ${W} ${W}" role="img">`;
-  if (mode === 'grey') for (const p of r.points) {
-    if (p.est === null) continue;
-    const g = p.flag === 'floor' ? 0 : Math.round(255 * Math.min(1, Math.max(0.1, (p.est - r.floorDb) / (34 - r.floorDb))));
-    h += `<rect x="${c(p.x - 3)}" y="${cy(p.y + 3)}" width="${6 * S}" height="${6 * S}" fill="rgb(${g},${g},${g})" stroke="var(--line)" stroke-width=".6"/>`;
+const stratOf = r => r.strategy || (r.settings.fast ? 'fast' : 'standard');
+const gammaOf = r => r.settings.gamma || 'srgb';
+const cl = (r, e) => Math.max(r.floorDb, e);
+function geom(r) {
+  if (r.pattern === '10-2') return { cx: 0, cy: 0, half: 11, cell: 2, tick: 5 };
+  if (r.pattern === 'BS') return { cx: r.eye === 'R' ? 16 : -16, cy: -1.5, half: 10, cell: 2, tick: 5 };
+  return { cx: 0, cy: 0, half: 30, cell: 6, tick: 10 };
+}
+// Means over halves of the field (grid points only, floor counted as the floor value).
+function regionMeans(r) {
+  const out = {}, g = r.points.filter(p => !p.extra && p.est !== null);
+  for (const [k, f] of [['all', () => true], ['left', p => p.x < 0], ['right', p => p.x > 0], ['upper', p => p.y > 0], ['lower', p => p.y < 0]]) {
+    const q = g.filter(f); out[k] = q.length ? q.reduce((a, p) => a + cl(r, p.est), 0) / q.length : null;
   }
-  const ax = mode === 'grey' ? '#8a93a3' : 'var(--line)';
-  h += `<line x1="${c(-30)}" y1="${cy(0)}" x2="${c(30)}" y2="${cy(0)}" stroke="${ax}"/><line x1="${c(0)}" y1="${cy(-30)}" x2="${c(0)}" y2="${cy(30)}" stroke="${ax}"/>`;
-  for (const t of [-30, -20, -10, 10, 20, 30]) h += `<line x1="${c(t)}" y1="${cy(0) - 3}" x2="${c(t)}" y2="${cy(0) + 3}" stroke="${ax}"/><line x1="${c(0) - 3}" y1="${cy(t)}" x2="${c(0) + 3}" y2="${cy(t)}" stroke="${ax}"/>`;
+  return out;
+}
+// One field map as SVG. mode: 'num' | 'grey' | 'diff' (base = earlier result or baseline) | 'custom' (base = Map "x,y" -> {txt, fill, bold})
+function mapSvg(r, mode, base) {
+  const G = geom(r), S = 420 / (2 * G.half), W = 460, c = v => 20 + (v - G.cx + G.half) * S, cy = v => 20 + (G.cy + G.half - v) * S;
+  const grid = r.points.filter(p => !p.extra), extras = r.points.filter(p => p.extra && p.est !== null);
+  const grey = p => p.flag === 'floor' ? 0 : Math.round(255 * Math.min(1, Math.max(0.1, (p.est - r.floorDb) / (34 - r.floorDb))));
+  let h = `<svg viewBox="0 0 ${W} ${W}" role="img">`;
+  if (mode === 'grey') {
+    for (const p of grid) { if (p.est === null) continue; const g = grey(p);
+      h += `<rect x="${c(p.x - G.cell / 2)}" y="${cy(p.y + G.cell / 2)}" width="${G.cell * S}" height="${G.cell * S}" fill="rgb(${g},${g},${g})" stroke="var(--line)" stroke-width=".6"/>`; }
+    for (const p of extras) { const g = grey(p), wx = p.axis === 'x' ? 1 : 3, wy = p.axis === 'x' ? 3 : 1;   // 2 deg along the edge normal
+      h += `<rect x="${c(p.x - wx)}" y="${cy(p.y + wy)}" width="${2 * wx * S}" height="${2 * wy * S}" fill="rgb(${g},${g},${g})"/>`; }
+  }
+  const ax = mode === 'grey' ? '#8a93a3' : 'var(--line)', x0 = G.cx - G.half, x1 = G.cx + G.half, y0 = G.cy - G.half, y1 = G.cy + G.half;
+  if (y0 < 0 && y1 > 0) h += `<line x1="${c(x0)}" y1="${cy(0)}" x2="${c(x1)}" y2="${cy(0)}" stroke="${ax}"/>`;
+  if (x0 < 0 && x1 > 0) h += `<line x1="${c(0)}" y1="${cy(y0)}" x2="${c(0)}" y2="${cy(y1)}" stroke="${ax}"/>`;
+  for (let t = Math.ceil(x0 / G.tick) * G.tick; t <= x1; t += G.tick) if (t) h += `<line x1="${c(t)}" y1="${cy(y0 < 0 && y1 > 0 ? 0 : y0) - 3}" x2="${c(t)}" y2="${cy(y0 < 0 && y1 > 0 ? 0 : y0) + 3}" stroke="${ax}"/><text x="${c(t)}" y="${W - 4}" font-size="9" text-anchor="middle" style="fill:var(--dim)">${t}°</text>`;
+  for (let t = Math.ceil(y0 / G.tick) * G.tick; t <= y1; t += G.tick) if (t) h += `<line x1="${c(x0 < 0 && x1 > 0 ? 0 : x0) - 3}" y1="${cy(t)}" x2="${c(x0 < 0 && x1 > 0 ? 0 : x0) + 3}" y2="${cy(t)}" stroke="${ax}"/>`;
   const bs = r.blindSpot && r.blindSpot.state === 'found' ? r.blindSpot : null;
-  if (bs) h += `<path d="M${c(bs.x)} ${cy(bs.y) - 5} l5 9 h-10 z" fill="${mode === 'grey' ? 'var(--accent)' : 'none'}" stroke="var(--accent)" stroke-width="1.5"><title>blind spot located here</title></path>`;
-  if (mode !== 'grey') for (const p of r.points) {
-    let txt, fill = 'var(--fg)', extra = '';
-    if (mode === 'num') { txt = shown(Object.assign({ floor: r.floorDb }, p)); if (p.flag === 'floor') { extra = ' font-weight="700"'; fill = 'var(--bad)'; } if (p.nearBlindSpot) fill = 'var(--accent)'; }
-    else {
-      const q = base.points.find(b => b.x === p.x && b.y === p.y);
+  if (bs && r.pattern !== '10-2') h += `<path d="M${c(bs.x)} ${cy(bs.y) - 5} l5 9 h-10 z" fill="${mode === 'grey' ? 'var(--accent)' : 'none'}" stroke="var(--accent)" stroke-width="1.5"><title>blind spot located here</title></path>`;
+  if (mode !== 'grey') for (const p of grid) {
+    let txt, fill = 'var(--fg)', bold = false, tip = '';
+    if (mode === 'custom') { const q = base.get(p.x + ',' + p.y); if (!q) continue; txt = q.txt; fill = q.fill; bold = q.bold; }
+    else if (mode === 'num') {
+      if (p.cat) { txt = p.cat === 'seen' ? '●' : p.cat === 'relative' ? '◐' : '■'; fill = p.cat === 'seen' ? 'var(--good)' : p.cat === 'relative' ? 'var(--warn)' : 'var(--bad)'; tip = p.cat; }
+      else { txt = shown(Object.assign({ floor: r.floorDb }, p)); if (p.flag === 'floor') { bold = true; fill = 'var(--bad)'; } if (p.nearBlindSpot) fill = 'var(--accent)'; }
+      if (p.retest) tip = `retested: ${p.retest[0]} then ${p.retest[1]} dB`;
+    } else {
+      const q = base.points.find(b => b.x === p.x && b.y === p.y && !b.extra);
       if (!q || q.est === null || p.est === null) { txt = '·'; fill = 'var(--dim)'; }
       else {
-        const lo = Math.max(r.floorDb, base.floorDb), d = Math.round(Math.max(lo, p.est) - Math.max(lo, q.est));
+        const lo = Math.max(r.floorDb, base.floorDb), d = Math.round(Math.max(lo, p.est) - Math.max(lo, q.est)), lim = q.lim || 4;
         const cens = p.flag === 'floor' || q.flag === 'floor';
         txt = (d > 0 ? '+' : d < 0 ? '−' : '') + Math.abs(d) + (cens && d !== 0 ? '*' : '');
-        fill = d <= -4 ? 'var(--bad)' : d >= 4 ? 'var(--up)' : 'var(--dim)'; if (Math.abs(d) >= 4) extra = ' font-weight="700"';
+        fill = d <= -lim ? 'var(--bad)' : d >= lim ? 'var(--up)' : 'var(--dim)'; bold = Math.abs(d) >= lim;
+        if (q.lim) tip = `baseline ${q.est.toFixed(1)} dB, your SD here ${q.sd.toFixed(1)} dB`;
       }
     }
-    h += `<text x="${c(p.x)}" y="${cy(p.y) + 4.5}" text-anchor="middle" font-size="12.5" font-family="system-ui,sans-serif" style="fill:${fill};font-variant-numeric:tabular-nums"${extra}>${esc(txt)}</text>`;
+    h += `<text x="${c(p.x)}" y="${cy(p.y) + 4.5}" text-anchor="middle" font-size="12.5" font-family="system-ui,sans-serif" style="fill:${fill};font-variant-numeric:tabular-nums"${bold ? ' font-weight="700"' : ''}>${esc(txt)}${tip ? `<title>${esc(tip)}</title>` : ''}</text>`;
+    if (mode === 'num' && p.retest) h += `<circle cx="${c(p.x) + 13}" cy="${cy(p.y) - 7}" r="1.8" style="fill:var(--dim)"/>`;
   }
-  h += `<text x="${c(-30)}" y="14" font-size="10.5" style="fill:var(--dim)">left field</text><text x="${c(30)}" y="14" font-size="10.5" text-anchor="end" style="fill:var(--dim)">right field</text></svg>`;
+  if (mode === 'num') for (const p of extras)
+    h += `<circle cx="${c(p.x)}" cy="${cy(p.y)}" r="2.4" style="fill:${p.flag === 'floor' ? 'var(--bad)' : 'var(--good)'}"><title>edge point (${p.x}°, ${p.y}°): ${p.flag === 'floor' ? 'not seen' : Math.round(p.est) + ' dB'}</title></circle>`;
+  h += `<text x="20" y="14" font-size="10.5" style="fill:var(--dim)">left field</text><text x="${W - 20}" y="14" font-size="10.5" text-anchor="end" style="fill:var(--dim)">right field</text></svg>`;
   return h;
+}
+// Earlier tests that can be compared like for like.
+function comparable(r) {
+  return loadHist().filter(h => h.eye === r.eye && h.pattern === r.pattern && h.startedAt < r.startedAt && stratOf(h) !== 'screen' && !!h.simulated === !!r.simulated && h.complete)
+    .sort((a, b) => a.startedAt < b.startedAt ? 1 : -1);
+}
+const sameSetup = (a, b) => a.settings.size === b.settings.size && a.settings.peak === b.settings.peak && String(gammaOf(a)) === String(gammaOf(b));
+// Personal baseline: per-point mean and test-retest SD over earlier tests with the same setup.
+function baselineOf(r) {
+  const prev = comparable(r).filter(h => sameSetup(h, r)); if (prev.length < 3) return null;
+  const pts = [];
+  for (const p of r.points.filter(p => !p.extra)) {
+    const v = [], fl = [];
+    for (const h of prev) { const q = h.points.find(b => b.x === p.x && b.y === p.y && !b.extra); if (q && q.est !== null) { v.push(Math.max(h.floorDb, q.est)); fl.push(q.flag === 'floor'); } }
+    if (v.length < 3) continue;
+    const m = v.reduce((a, b) => a + b, 0) / v.length, sd = Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1));
+    pts.push({ x: p.x, y: p.y, est: m, sd, lim: Math.max(3, 2 * sd), flag: fl.every(Boolean) ? 'floor' : '' });
+  }
+  return { points: pts, floorDb: Math.max(...prev.map(h => h.floorDb)), n: prev.length };
 }
 
 function tile(k, v, cls) { return `<div class="tile ${cls || ''}"><div class="k">${k}</div><div class="v">${v}</div></div>`; }
@@ -196,35 +265,38 @@ function rateTile(k, a, b, warnAt, badAt) {
 }
 function eyeCard(r, idx) {
   const q = r.reliability;
-  const hist = loadHist().filter(h => h.eye === r.eye && h.pattern === r.pattern && h.startedAt !== r.startedAt).sort((a, b) => a.startedAt < b.startedAt ? 1 : -1);
+  const scr = stratOf(r) === 'screen', hist = scr ? [] : comparable(r), base = scr ? null : baselineOf(r), rm = regionMeans(r);
+  const grid = r.points.filter(p => !p.extra), cats = k => grid.filter(p => p.cat === k).length, f1 = v => v === null ? '–' : v.toFixed(1);
   const v = r.xr && r.xr.views && r.xr.views[r.eye];
   return `<div class="card eye" data-idx="${idx}"><div class="tag">${esc(LABEL)}</div>
   <div class="eyehead"><span class="badge eye${r.eye}">${r.eye === 'R' ? 'Right eye' : 'Left eye'}</span><h3>${esc(fmtDate(r.startedAt))}</h3>${r.simulated ? '<span class="badge sim">simulated</span>' : ''}${r.complete ? '' : '<span class="badge sim">incomplete</span>'}</div>
-  <div class="meta">${esc(r.pattern)} · Goldmann ${esc(r.settings.size)} · ${r.settings.fast ? 'fast' : 'standard'} ZEST · measurable ${r.floorDb}–40 dB at assumed peak ${r.settings.peak} cd/m²</div>
+  <div class="meta">${r.pattern === 'BS' ? 'blind spot map' : esc(r.pattern)} · Goldmann ${esc(r.settings.size)} · ${scr ? 'screening' : stratOf(r) + ' ZEST'}${gammaOf(r) !== 'srgb' ? ' · gamma ' + gammaOf(r) : ''} · measurable ${r.floorDb}–40 dB at assumed peak ${r.settings.peak} cd/m²</div>
   <div class="tiles">
-    ${tile('Mean sensitivity', `${r.meanSensitivity.toFixed(1)} <small>dB</small>`)}
-    ${tile('Points at floor', `${r.nFloor} <small>of ${r.points.length}</small>`)}
+    ${scr ? tile('Seen', `${cats('seen')} <small>of ${grid.length}</small>`) : tile('Mean sensitivity', `${r.meanSensitivity.toFixed(1)} <small>dB</small>`)}
+    ${scr ? tile('Reduced / not seen', `${cats('relative')} <small>/</small> ${cats('absolute')}`) : tile('Points at floor', `${r.nFloor} <small>of ${grid.length}</small>`)}
+    ${r.bsMap ? tile('Blind spot area', `${r.bsMap.areaDeg2} <small>deg² · centre ${r.bsMap.cx}°, ${r.bsMap.cy}°</small>`) : ''}
     ${tile('Duration', `${(r.durationMs / 60000).toFixed(1)} <small>min</small>`)}
     ${r.blindSpot.state === 'found' ? rateTile('Fixation losses', q.fixationLosses, q.fixationTrials, 0.2, 0.33) : tile('Fixation losses', '<small>monitoring off</small>', 'warn')}
     ${rateTile('False positives', q.falsePos, q.falsePosTrials, 0.15, 0.25)}
     ${rateTile('False negatives', q.falseNeg, q.falseNegTrials, 0.2, 0.33)}
   </div>
+  ${scr ? '' : `<div class="regions"><span>Left half <b>${f1(rm.left)}</b></span><span>Right half <b>${f1(rm.right)}</b></span><span>Upper half <b>${f1(rm.upper)}</b></span><span>Lower half <b>${f1(rm.lower)}</b></span><span>dB</span></div>`}
   <div class="maps">
-    <figure>${mapSvg(r, 'num')}<figcaption>Sensitivity, nominal dB. Red &lt;${r.floorDb} = not seen at brightest. Orange = beside the blind spot, △ = blind spot found.</figcaption></figure>
+    <figure>${mapSvg(r, 'num')}<figcaption>${scr ? '● seen at the screening level · ◐ seen only at brightest · ■ not seen at brightest.' : `Sensitivity, nominal dB. Red &lt;${r.floorDb} = not seen at brightest. Orange = beside the blind spot, △ = blind spot found.${r.nExtra ? ' Small dots = edge points at 2° (green seen, red not seen).' : ''}${r.nRetested ? ' Grey dot = retested, mean of two shown.' : ''}`}</figcaption></figure>
     <figure>${mapSvg(r, 'grey')}<figcaption>Greyscale of the same values. Black = not seen at brightest.</figcaption></figure>
     <figure class="diff"></figure>
   </div>
   ${r.notes.map(n => `<p class="note">${esc(n)}</p>`).join('')}
-  <p class="fine">Mean counts floor points as ${r.floorDb} dB · ${r.presentations} presentations · ${r.nCeil} at ceiling · ${q.untimely} untimely presses${q.medianRtMs ? ' · median reaction ' + q.medianRtMs + ' ms' : ''}${v ? ` · display field L ${v.left}° R ${v.right}° U ${v.up}° D ${v.down}°, ${v.pxPerDeg} px/deg, foveation ${r.xr.fixedFoveation === null ? 'not settable' : r.xr.fixedFoveation}${v.outside.length ? ', <b>' + v.outside.length + ' points outside display</b>' : ''}` : ''}</p>
-  <div class="actions noprint">Compare with <select class="cmp"><option value="">none</option>${hist.map(b => `<option value="${esc(b.startedAt)}">${esc(fmtDate(b.startedAt))} · ${b.meanSensitivity} dB${b.settings.size !== r.settings.size || b.settings.peak !== r.settings.peak ? ' · different settings' : ''}</option>`).join('')}</select>
+  <p class="fine">Mean counts floor points as ${r.floorDb} dB · ${r.presentations} presentations · ${r.nCeil} at ceiling${r.nRetested ? ' · ' + r.nRetested + ' retested' : ''}${r.nExtra ? ' · ' + r.nExtra + ' edge points' : ''}${q.maxHeadSpeed ? ' · peak head speed ' + q.maxHeadSpeed + '°/s' : ''} · ${q.untimely} untimely presses${q.medianRtMs ? ' · median reaction ' + q.medianRtMs + ' ms' : ''}${v ? ` · display field L ${v.left}° R ${v.right}° U ${v.up}° D ${v.down}°, ${v.pxPerDeg} px/deg, foveation ${r.xr.fixedFoveation === null ? 'not settable' : r.xr.fixedFoveation}${v.outside.length ? ', <b>' + v.outside.length + ' points outside display</b>' : ''}` : ''}</p>
+  <div class="actions noprint">Compare with <select class="cmp"><option value="">none</option>${base ? `<option value="baseline">my baseline · ${base.n} earlier tests</option>` : ''}${hist.map(b => `<option value="${esc(b.startedAt)}">${esc(fmtDate(b.startedAt))} · ${b.meanSensitivity} dB${sameSetup(b, r) ? '' : ' · different settings'}</option>`).join('')}</select>
   <span class="sp"></span><button class="xjson">Export JSON</button><button class="xcsv">Export CSV</button></div></div>`;
 }
 
 let current = [];
 function csvOf(r) {
   const rows = ['# ' + LABEL, '# ' + JSON.stringify({ eye: r.eye, pattern: r.pattern, startedAt: r.startedAt, settings: r.settings, floorDb: r.floorDb, reliability: r.reliability, blindSpot: r.blindSpot }),
-                'eye,x_deg,y_deg,nominal_dB,flag,presentations,posterior_sd,near_blind_spot'];
-  for (const p of r.points) rows.push([r.eye, p.x, p.y, p.est, p.flag, p.n, p.sd, p.nearBlindSpot ? 1 : 0].join(','));
+                'eye,x_deg,y_deg,nominal_dB,flag,presentations,posterior_sd,near_blind_spot,edge_point,first_estimate,retest_estimate,category'];
+  for (const p of r.points) rows.push([r.eye, p.x, p.y, p.est, p.flag, p.n, p.sd, p.nearBlindSpot ? 1 : 0, p.extra ? 1 : 0, p.retest ? p.retest[0] : '', p.retest ? p.retest[1] : '', p.cat || ''].join(','));
   return rows.join('\n') + '\n';
 }
 function showResults(list, scroll) {
@@ -236,15 +308,17 @@ function showResults(list, scroll) {
     card.querySelector('.xjson').onclick = () => download(`vf_${r.eye}_${stamp}.json`, JSON.stringify(r, null, 1), 'application/json');
     card.querySelector('.xcsv').onclick = () => download(`vf_${r.eye}_${stamp}.csv`, csvOf(r), 'text/csv');
     card.querySelector('.cmp').onchange = (ev) => {
-      const b = loadHist().find(h => h.eye === r.eye && h.startedAt === ev.target.value), fig = card.querySelector('.diff');
+      const fig = card.querySelector('.diff');
+      if (ev.target.value === 'baseline') { const bl = baselineOf(r); fig.innerHTML = mapSvg(r, 'diff', bl) + `<figcaption>Change from your baseline (mean of ${bl.n} earlier tests), dB. Coloured where it exceeds twice your own test-retest SD at that point (at least 3 dB). Red = lower now, blue = higher.</figcaption>`; return; }
+      const b = loadHist().find(h => h.eye === r.eye && h.startedAt === ev.target.value);
       fig.innerHTML = b ? mapSvg(r, 'diff', b) + `<figcaption>Change since ${esc(new Date(b.startedAt).toLocaleDateString())}, dB. Red = lower now, blue = higher (4 dB or more). * = one value is at floor, so the change is a bound.</figcaption>` : '';
     };
   });
   if (list.length && scroll) el.scrollIntoView({ behavior: 'smooth' });
 }
 // Mean sensitivity over time, one line per eye.
-function trendSvg(h) {
-  const real = h.filter(r => r.meanSensitivity !== null).sort((a, b) => a.startedAt < b.startedAt ? -1 : 1);
+function trendSvg(h, metric, pattern) {
+  const real = h.filter(r => r.meanSensitivity !== null && r.pattern === pattern && stratOf(r) !== 'screen').map(r => Object.assign({}, r, { meanSensitivity: +(regionMeans(r)[metric] || 0).toFixed(2) })).sort((a, b) => a.startedAt < b.startedAt ? -1 : 1);
   if (real.length < 2) return '';
   const W = 1000, H = 150, L = 34, R = 12, T = 14, B = 24;
   const t0 = +new Date(real[0].startedAt), t1 = +new Date(real[real.length - 1].startedAt), span = Math.max(1, t1 - t0);
@@ -258,13 +332,36 @@ function trendSvg(h) {
     for (const r of e) s += `<circle cx="${X(r).toFixed(1)}" cy="${Y(r.meanSensitivity).toFixed(1)}" r="4" fill="${r.simulated ? 'var(--panel)' : col}" stroke="${col}" stroke-width="2"><title>${esc(fmtDate(r.startedAt))} · ${eye} · ${r.meanSensitivity} dB${r.simulated ? ' · simulated' : ''}</title></circle>`;
   }
   s += `<text x="${L}" y="${H - 6}" font-size="11" style="fill:var(--dim)">${esc(new Date(t0).toLocaleDateString())}</text><text x="${W - R}" y="${H - 6}" font-size="11" text-anchor="end" style="fill:var(--dim)">${esc(new Date(t1).toLocaleDateString())}</text>`;
-  s += `<text x="${W / 2}" y="${H - 6}" font-size="11" text-anchor="middle" style="fill:var(--dim)">mean sensitivity, nominal dB · <tspan style="fill:var(--accent)">● right</tspan> <tspan style="fill:var(--up)">● left</tspan> · hollow = simulated</text></svg>`;
+  s += `<text x="${W / 2}" y="${H - 6}" font-size="11" text-anchor="middle" style="fill:var(--dim)">${metric === 'all' ? 'whole field' : metric + ' half'} mean, nominal dB · <tspan style="fill:var(--accent)">● right</tspan> <tspan style="fill:var(--up)">● left</tspan> · hollow = simulated</text></svg>`;
   return s;
+}
+// Per-point linear trend across stored tests of one eye. dB/year when the tests span a month or more, otherwise dB per test.
+function slopeFig(h, eye, pattern) {
+  const t = h.filter(r => r.eye === eye && r.pattern === pattern && stratOf(r) !== 'screen' && r.complete).sort((a, b) => a.startedAt < b.startedAt ? -1 : 1);
+  if (t.length < 3) return '';
+  const days = t.map(r => +new Date(r.startedAt) / 864e5), span = days[days.length - 1] - days[0], perYear = span >= 30;
+  const xs = perYear ? days.map(d => (d - days[0]) / 365.25) : t.map((_, i) => i), n = t.length, mx = xs.reduce((a, b) => a + b, 0) / n, sxx = xs.reduce((a, b) => a + (b - mx) ** 2, 0);
+  const m = new Map(), last = t[n - 1];
+  for (const p of last.points.filter(p => !p.extra)) {
+    const ys = t.map(r => { const q = r.points.find(b => b.x === p.x && b.y === p.y && !b.extra); return q && q.est !== null ? cl(r, q.est) : null; });
+    if (ys.some(v => v === null)) continue;
+    const my = ys.reduce((a, b) => a + b, 0) / n, b = xs.reduce((a, x, i) => a + (x - mx) * (ys[i] - my), 0) / sxx;
+    const res = ys.reduce((a, y, i) => a + (y - my - b * (xs[i] - mx)) ** 2, 0), se = Math.sqrt(res / Math.max(1, n - 2) / sxx), total = b * (xs[n - 1] - xs[0]);
+    const sig = Math.abs(total) >= 3 && (n >= 4 ? Math.abs(b) > 2.5 * se : Math.abs(total) >= 6);
+    const v = Math.abs(b) < 0.05 ? '0' : (b > 0 ? '+' : '−') + Math.abs(b).toFixed(Math.abs(b) >= 10 ? 0 : 1);
+    m.set(p.x + ',' + p.y, { txt: v, fill: !sig ? 'var(--dim)' : b < 0 ? 'var(--bad)' : 'var(--up)', bold: sig });
+  }
+  return `<figure>${mapSvg(last, 'custom', m)}<figcaption>${eye === 'R' ? 'Right' : 'Left'} eye: trend at each point over ${n} tests, dB per ${perYear ? 'year' : 'test'}. Coloured where the fitted change is at least 3 dB and clear of the scatter.</figcaption></figure>`;
 }
 function renderHist() {
   const h = loadHist().sort((a, b) => a.startedAt < b.startedAt ? 1 : -1);
-  $('trend').innerHTML = trendSvg(h);
-  $('hist').innerHTML = h.length ? '<table class="hist">' + h.map(r => `<tr><td>${esc(fmtDate(r.startedAt))}</td><td><span class="badge eye${r.eye}">${r.eye}</span></td><td>${esc(r.pattern)} · ${esc(r.settings.size)}</td><td>${r.meanSensitivity} dB</td><td>${r.nFloor} at floor</td><td>${r.simulated ? '<span class="badge sim">simulated</span>' : ''}${r.complete ? '' : ' <span class="badge sim">incomplete</span>'}</td><td><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="view">View</button><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="del ghost" aria-label="Delete">✕</button></td></tr>`).join('') + '</table>' : '<p class="empty">No stored tests yet. Results appear here after each run.</p>';
+  const pats = [...new Set(h.map(r => r.pattern))], ps = $('trendPattern'), keep = ps.value;
+  ps.innerHTML = pats.map(p => `<option value="${esc(p)}">${p === 'BS' ? 'blind spot' : esc(p)}</option>`).join('');
+  if (pats.includes(keep)) ps.value = keep;
+  document.querySelector('.histctl').style.display = h.length > 1 ? '' : 'none';
+  $('trend').innerHTML = trendSvg(h, $('trendMetric').value, ps.value);
+  $('slopes').innerHTML = slopeFig(h, 'R', ps.value) + slopeFig(h, 'L', ps.value);
+  $('hist').innerHTML = h.length ? '<table class="hist">' + h.map(r => `<tr><td>${esc(fmtDate(r.startedAt))}</td><td><span class="badge eye${r.eye}">${r.eye}</span></td><td>${r.pattern === 'BS' ? 'blind spot' : esc(r.pattern)} · ${esc(r.settings.size)}${stratOf(r) === 'screen' ? ' · screening' : ''}</td><td>${r.meanSensitivity} dB</td><td>${r.nFloor} at floor</td><td>${r.simulated ? '<span class="badge sim">simulated</span>' : ''}${r.complete ? '' : ' <span class="badge sim">incomplete</span>'}</td><td><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="view">View</button><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="del ghost" aria-label="Delete">✕</button></td></tr>`).join('') + '</table>' : '<p class="empty">No stored tests yet. Results appear here after each run.</p>';
   $('hist').querySelectorAll('.view').forEach(b => b.onclick = () => showResults(loadHist().filter(r => r.startedAt === b.dataset.s && r.eye === b.dataset.e), true));
   $('hist').querySelectorAll('.del').forEach(b => b.onclick = () => { if (confirm('Delete this stored test?')) { saveHist(loadHist().filter(r => !(r.startedAt === b.dataset.s && r.eye === b.dataset.e))); renderHist(); } });
 }
@@ -280,13 +377,24 @@ $('go').onclick = () => { $('err').textContent = ''; rememberSettings(); VFXR.ru
 function demo(scroll) {
   const s = settingsFromForm(), kind = $('demoKind').value;
   const out = s.eyes.map(eye => {
-    const f = (x, y) => VF.inBlindSpot(x, y, eye, kind === 'bigbs' ? 8 : 0, kind === 'bigbs' ? 10 : 0) ? -100 : kind === 'hemi' && x > 0 ? -100 : 32 - 0.25 * Math.hypot(x, y);
+    const f = (x, y) => VF.inBlindSpot(x, y, eye, kind === 'bigbs' ? 8 : 2.75, kind === 'bigbs' ? 10 : 3.75) ? -100 : kind === 'hemi' && x > 0 ? -100 : 32 - 0.25 * Math.hypot(x, y);
     const r = VF.runVirtual(new VF.EyeTest(Object.assign({}, s, { eye })), VF.makeObserver(f, { fnr: 0.01 }));
     r.simulated = true; return r;
   });
   finishRun(out, null, scroll);
 }
 $('demo').onclick = () => demo(true);
+$('trendMetric').onchange = renderHist; $('trendPattern').onchange = renderHist;
+const CKEY = 'vfq.displaycheck.v1';
+function showCal() { try { const c = JSON.parse(localStorage.getItem(CKEY) || 'null'); if (c) $('calres').textContent = `Last check ${new Date(c.at).toLocaleDateString()}: ` + (c.agree ? (c.gamma === 'srgb' ? 'matches sRGB at all three levels.' : `matches gamma ${c.gamma} at all three levels; setting applied.`) : `levels disagree (${c.picks.map(g => g === 'srgb' ? 'sRGB' : g).join(', ')}): the display is not a clean power law or fine patterns are not averaged linearly. Treat dB values as rough.`); } catch (e) { /* ignore */ } }
+$('cal').onclick = () => { $('err').textContent = ''; VFXR.calibrate((c, info) => {
+  if (info && info.error) { $('err').textContent = 'Rendering error: ' + info.error; return; }
+  if (!c.complete) { $('calres').textContent = 'Display check was not finished.'; return; }
+  try { localStorage.setItem(CKEY, JSON.stringify(Object.assign({ at: new Date().toISOString() }, c))); } catch (e) { /* private mode */ }
+  if (c.agree) { $('gamma').value = c.gamma === 'srgb' ? 'srgb' : String(c.gamma); rememberSettings(); }
+  showCal();
+}, e => { $('err').textContent = e.message || String(e); }); };
+showCal();
 $('expAll').onclick = () => download('vf_history.json', JSON.stringify(loadHist(), null, 1), 'application/json');
 $('imp').onchange = async (ev) => {
   try {
@@ -297,7 +405,7 @@ $('imp').onchange = async (ev) => {
   } catch (e) { $('err').textContent = 'Import failed: ' + e.message; }
 };
 restoreSettings();
-if (!navigator.xr) { $('go').disabled = true; $('err').textContent = 'WebXR is not available in this browser. Open this page in the Quest browser.'; }
+if (!navigator.xr) { $('go').disabled = true; $('cal').disabled = true; $('err').textContent = 'WebXR is not available in this browser. Open this page in the Quest browser.'; }
 renderHist();
 if (location.hash.startsWith('#demo=')) { $('demoKind').value = location.hash.slice(6); demo(false); const c = document.querySelector('.cmp'); if (c && c.options.length > 1) { c.selectedIndex = 1; c.onchange({ target: c }); } }
 </script>

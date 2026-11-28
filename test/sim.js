@@ -56,4 +56,50 @@ for (const [name, fkey, obs] of cases) for (const eye of ['R', 'L']) {
   }
   console.log('hemianopia border (x=±3) misclassified floor/not-floor:', wrong, 'of', tot);
 }
+
+// ---- feature checks ----
+const run = (eye, field, opts, obs, seed) => VF.runVirtual(new VF.EyeTest(Object.assign({ eye, seed }, extra, opts)), VF.makeObserver(field, Object.assign({ fnr: 0.01, rng: VF.mulberry32(seed * 31 + 5) }, obs)));
+const maeOf = (r, field) => { let a = 0, n = 0; for (const p of r.points) { if (p.extra) continue; const t = field(p.x, p.y); if (t !== BLIND) { a += Math.abs(p.est - t); n++; } } return a / n; };
+{ // retest on/off
+  let on = 0, off = 0, big1 = 0, big0 = 0, nr = 0, m1 = 0, m0 = 0;
+  for (let i = 0; i < N; i++) { const f = fields.normal('R');
+    const a = run('R', f, { refineEdges: false }, {}, 200 + i), b = run('R', f, { refineEdges: false, retest: false }, {}, 200 + i);
+    on += maeOf(a, f); off += maeOf(b, f); nr += a.nRetested; m1 += a.durationMs; m0 += b.durationMs;
+    for (const [r, k] of [[a, 1], [b, 0]]) for (const p of r.points) { const t = f(p.x, p.y); if (t !== BLIND && Math.abs(p.est - t) > 6) k ? big1++ : big0++; } }
+  console.log(`retest: MAE ${(off / N).toFixed(2)} -> ${(on / N).toFixed(2)}; points off by >6 dB per test ${(big0 / N).toFixed(2)} -> ${(big1 / N).toFixed(2)}; ${(nr / N).toFixed(1)} retested, +${((m1 - m0) / N / 60000).toFixed(2)} min`);
+}
+{ // edge refinement on hemianopia: extras at x=-1 should see, x=+1 should not
+  let ok = 0, tot = 0, ne = 0, dm = 0;
+  for (let i = 0; i < N; i++) { const f = fields.hemianopiaR('R'); const a = run('R', f, {}, {}, 300 + i), b = run('R', f, { refineEdges: false }, {}, 300 + i);
+    ne += a.nExtra; dm += a.durationMs - b.durationMs;
+    for (const p of a.points) if (p.extra && Math.abs(p.x) === 1) { tot++; if ((p.x > 0) === (p.flag === 'floor')) ok++; } }
+  console.log(`edge refinement (hemianopia): ${(ne / N).toFixed(1)} extra points, +${(dm / N / 60000).toFixed(2)} min; midline extras (x=±1) classified correctly ${ok}/${tot}`);
+  let nn = 0; for (let i = 0; i < N; i++) nn += run('R', fields.normal('R'), {}, {}, 320 + i).nExtra;
+  console.log(`edge refinement (normal): ${(nn / N).toFixed(1)} extra points`);
+}
+{ // prior from last test: unchanged field, and a field that changed
+  const f0 = fields.normal('R'), f1 = fields.hemianopiaR('R'); let s = [0, 0, 0, 0], d = [0, 0, 0, 0], miss = 0, tot = 0;
+  for (let i = 0; i < N; i++) {
+    const base = run('R', f0, {}, {}, 400 + i), o = { priorFromLast: true, priorMap: base.points };
+    const a = run('R', f0, {}, {}, 500 + i), b = run('R', f0, o, {}, 500 + i), c = run('R', f1, {}, {}, 600 + i), e = run('R', f1, o, {}, 600 + i);
+    [a, b, c, e].forEach((r, k) => { s[k] += maeOf(r, k < 2 ? f0 : f1); d[k] += r.durationMs / 60000; });
+    for (const p of e.points) if (!p.extra && p.x > 0) { tot++; if (p.flag !== 'floor') miss++; }
+  }
+  console.log(`prior-from-last, unchanged field: MAE ${(s[0] / N).toFixed(2)} -> ${(s[1] / N).toFixed(2)}, minutes ${(d[0] / N).toFixed(1)} -> ${(d[1] / N).toFixed(1)}`);
+  console.log(`prior-from-last, new hemianopia: seeing-side MAE ${(s[2] / N).toFixed(2)} -> ${(s[3] / N).toFixed(2)}, minutes ${(d[2] / N).toFixed(1)} -> ${(d[3] / N).toFixed(1)}; newly blind points not reported at floor ${miss}/${tot}`);
+}
+{ // screening
+  for (const [name, fk] of [['normal', 'normal'], ['hemianopia', 'hemianopiaR']]) { let abs = 0, nb = 0, seen = 0, ns = 0, m = 0;
+    for (let i = 0; i < N; i++) { const f = fields[fk]('R'), r = run('R', f, { screen: true }, {}, 700 + i); m += r.durationMs / 60000;
+      for (const p of r.points) { if (f(p.x, p.y) === BLIND) { nb++; if (p.cat === 'absolute') abs++; } else { ns++; if (p.cat === 'seen') seen++; } } }
+    console.log(`screening (${name}): ${(m / N).toFixed(1)} min; blind points called absolute ${pct(abs, nb)}; seeing points called seen ${pct(seen, ns)}`); }
+}
+{ // blind-spot remap under heavy fixation loss, head-motion voids
+  let rem = 0; for (let i = 0; i < N; i++) rem += run('R', fields.normal('R'), {}, { flr: 0.5 }, 800 + i).blindSpot.remaps;
+  const t = new VF.EyeTest(Object.assign({ eye: 'R', seed: 9 }, extra)); let k = 0; const f = t.frame.bind(t);
+  t.frame = (tt) => { t.headSpeed = (++k % 400) < 40 ? 60 : 2; return f(tt); };
+  const r = VF.runVirtual(t, VF.makeObserver(fields.normal('R'), { fnr: 0.01, rng: VF.mulberry32(4) }));
+  console.log(`blind-spot remaps at 50% fixation loss: ${(rem / N).toFixed(1)} per test (cap 2); head motion 10% of the time: ${r.reliability.headVoided} trials voided, complete=${r.complete}, MAE ${maeOf(r, fields.normal('R')).toFixed(2)}`);
+}
+{ const c = new VF.Calibration(); let tt = 0; for (let pg = 0; pg < 3; pg++) { c.frame(tt); tt += 1000; c.press(tt); tt += 1000; c.press(tt); tt += 1000; c.squeeze(tt); } console.log('calibration state machine:', JSON.stringify(c.results())); }
 process.exit(fail ? 1 : 0);
