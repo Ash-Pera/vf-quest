@@ -108,11 +108,19 @@
       const bgEnc = Math.round(VF.srgbEncode(VF.BG_CD / peak) * 255) / 255, bgLin = VF.srgbDecode(bgEnc);
       const tcv = document.createElement('canvas'); tcv.width = 1024; tcv.height = 640;
       const tctx = tcv.getContext('2d'); const tex = gl.createTexture(); let texMsg = null;
-      const setText = (msg) => {
+      const setText = (msg) => {   // first line is a title; shown between phases only
         const g = Math.round(bgEnc * 255); tctx.fillStyle = `rgb(${g},${g},${g})`; tctx.fillRect(0, 0, 1024, 640);
-        tctx.fillStyle = 'rgb(215,215,215)'; tctx.font = '34px sans-serif'; tctx.textBaseline = 'top';
-        const lines = wrapText(tctx, msg, 944); let y = Math.max(20, 320 - lines.length * 22);
-        for (const l of lines) { tctx.fillText(l, 40, y); y += 44; }
+        tctx.fillStyle = `rgb(${g + 14},${g + 14},${g + 16})`; tctx.beginPath(); if (tctx.roundRect) tctx.roundRect(12, 12, 1000, 616, 36); else tctx.rect(12, 12, 1000, 616); tctx.fill();
+        tctx.textBaseline = 'top';
+        const nl = msg.indexOf('\n'), title = nl < 0 ? msg : msg.slice(0, nl), body = nl < 0 ? '' : msg.slice(nl + 1).replace(/^\n+/, '');
+        tctx.font = '600 46px system-ui, sans-serif'; const tl = wrapText(tctx, title, 900);
+        tctx.font = '32px system-ui, sans-serif'; const bl = body ? wrapText(tctx, body, 900) : [];
+        let y = Math.max(40, 320 - (tl.length * 58 + 26 + bl.length * 44) / 2);
+        tctx.fillStyle = 'rgb(255,160,70)'; tctx.fillRect(62, y + 6, 6, tl.length * 58 - 14);
+        tctx.fillStyle = 'rgb(240,240,240)'; tctx.font = '600 46px system-ui, sans-serif';
+        for (const l of tl) { tctx.fillText(l, 88, y); y += 58; }
+        y += 26; tctx.font = '32px system-ui, sans-serif';
+        for (const l of bl) { tctx.fillStyle = /^(Press|Grip)/.test(l) ? 'rgb(255,160,70)' : 'rgb(200,200,204)'; tctx.fillText(l, 62, y); y += l ? 44 : 22; }
         gl.bindTexture(gl.TEXTURE_2D, tex); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tcv);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);

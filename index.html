@@ -3,65 +3,137 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>Home VR visual field test</title>
 <style>
-  body { font: 15px/1.45 system-ui, sans-serif; margin: 1.2em auto; max-width: 1000px; padding: 0 1em; color: #1a1a1a; background: #fafafa; }
-  h1 { font-size: 1.4em; margin-bottom: .2em; } h2 { font-size: 1.15em; margin-top: 1.6em; border-bottom: 1px solid #ccc; }
-  .caveat { background: #fff4d6; border: 1px solid #d9b44a; padding: .6em .9em; border-radius: 4px; }
-  fieldset { border: 1px solid #ccc; border-radius: 4px; margin: .8em 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .5em 1.2em; }
-  label { display: block; } select, input[type=number] { font: inherit; padding: .15em; }
-  button { font: inherit; padding: .5em 1.1em; margin: .2em .3em .2em 0; cursor: pointer; }
-  #go { font-size: 1.2em; font-weight: 600; }
-  .maps { display: flex; flex-wrap: wrap; gap: 1em; } .maps figure { margin: 0; } figcaption { font-size: .85em; color: #555; text-align: center; }
-  table { border-collapse: collapse; } td, th { padding: .15em .7em .15em 0; text-align: left; vertical-align: top; }
-  .eye { background: #fff; border: 1px solid #ddd; border-radius: 4px; padding: .6em 1em 1em; margin: 1em 0; page-break-inside: avoid; }
-  .tag { font-size: .8em; color: #7a4b00; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
-  .note { color: #8a1c1c; } #err { color: #8a1c1c; font-weight: 600; white-space: pre-wrap; }
-  #hist td { border-top: 1px solid #e3e3e3; }
-  @media print { .noprint { display: none !important; } body { background: #fff; max-width: none; } .eye { border: none; } }
+  :root { --bg: #0e1116; --panel: #171b22; --panel2: #1f242d; --line: #2c333f; --fg: #e8eaee; --dim: #98a1b0; --accent: #ff8a1f; --accent-ink: #1a0f00;
+          --warn: #ffb454; --bad: #ff6b6b; --good: #58c98b; --up: #6bb6ff; --map: #12151b; --r: 12px; }
+  * { box-sizing: border-box; }
+  body { font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; color: var(--fg); background: var(--bg); -webkit-font-smoothing: antialiased; }
+  main { max-width: 1080px; margin: 0 auto; padding: 28px 20px 60px; }
+  header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+  h1 { font-size: 1.55rem; font-weight: 650; letter-spacing: -.01em; margin: 0; }
+  h1 .dot { display: inline-block; width: .55em; height: .55em; border-radius: 50%; background: var(--accent); margin-right: .45em; transform: translateY(-.08em); }
+  header .sub { color: var(--dim); font-size: .92rem; }
+  h2 { font-size: .8rem; font-weight: 650; letter-spacing: .09em; text-transform: uppercase; color: var(--dim); margin: 34px 0 12px; }
+  h3 { font-size: 1.15rem; font-weight: 650; margin: 2px 0 2px; }
+  .caveat { border: 1px solid #5c4420; background: #221a0d; color: #f3d9a8; padding: 11px 15px; border-radius: var(--r); font-size: .93rem; }
+  .caveat b { color: #ffd591; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 18px 20px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 18px 26px; }
+  .field > span { display: block; font-size: .8rem; color: var(--dim); margin-bottom: 6px; }
+  .seg { display: inline-flex; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 3px; flex-wrap: wrap; }
+  .seg label { position: relative; }
+  .seg input { position: absolute; opacity: 0; inset: 0; }
+  .seg span { display: block; padding: 7px 13px; border-radius: 7px; font-size: .92rem; color: var(--dim); cursor: pointer; white-space: nowrap; transition: background .12s, color .12s; }
+  .seg input:checked + span { background: var(--fg); color: var(--bg); font-weight: 600; }
+  .seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .hint { font-size: .8rem; color: var(--dim); margin-top: 5px; }
+  input[type=number], select { font: inherit; color: var(--fg); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+  input[type=number] { width: 6.5em; }
+  .switch { display: flex; align-items: center; gap: 10px; cursor: pointer; padding: 3px 0; font-size: .95rem; }
+  .switch input { appearance: none; width: 38px; height: 22px; border-radius: 11px; background: var(--panel2); border: 1px solid var(--line); position: relative; cursor: pointer; flex: none; transition: background .12s; margin: 0; }
+  .switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--dim); transition: transform .12s, background .12s; }
+  .switch input:checked { background: var(--accent); border-color: var(--accent); }
+  .switch input:checked::after { transform: translateX(16px); background: #fff; }
+  .start { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+  .checks { margin: 0; padding: 0; list-style: none; color: var(--dim); font-size: .9rem; flex: 1 1 300px; }
+  .checks li::before { content: "•"; color: var(--accent); margin-right: .6em; }
+  button { font: inherit; color: var(--fg); background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 8px 14px; cursor: pointer; transition: background .12s, border-color .12s; }
+  button:hover { border-color: #46505f; background: #262c37; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 1.1rem; padding: 13px 26px; border-radius: 12px; }
+  button.primary:hover { background: #ff9a3d; } button.primary:disabled { opacity: .4; cursor: not-allowed; }
+  button.ghost { background: none; border-color: transparent; color: var(--dim); padding: 6px 9px; } button.ghost:hover { color: var(--fg); background: var(--panel2); }
+  .demo { display: flex; gap: 8px; align-items: center; margin-top: 12px; color: var(--dim); font-size: .88rem; }
+  #err:not(:empty) { margin-top: 14px; border: 1px solid #6b2b2b; background: #2a1414; color: #ffb3b3; padding: 10px 14px; border-radius: var(--r); white-space: pre-wrap; font-size: .93rem; }
+  .eye { margin-bottom: 18px; page-break-inside: avoid; }
+  .eyehead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .badge { font-size: .72rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 3px 8px; border-radius: 6px; background: var(--panel2); color: var(--dim); border: 1px solid var(--line); }
+  .badge.eyeR { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); } .badge.eyeL { background: var(--up); color: #04182b; border-color: var(--up); }
+  .badge.sim { color: var(--warn); border-color: #5c4420; }
+  .meta { color: var(--dim); font-size: .88rem; margin-bottom: 14px; }
+  .tag { font-size: .7rem; color: var(--warn); font-weight: 650; letter-spacing: .08em; text-transform: uppercase; margin-bottom: 8px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 0 0 16px; }
+  .tile { background: var(--panel2); border-radius: 10px; padding: 10px 13px; border-left: 3px solid var(--line); }
+  .tile.ok { border-left-color: var(--good); } .tile.warn { border-left-color: var(--warn); } .tile.bad { border-left-color: var(--bad); }
+  .tile .k { font-size: .74rem; color: var(--dim); } .tile .v { font-size: 1.3rem; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.25; } .tile .v small { font-size: .8rem; font-weight: 400; color: var(--dim); }
+  .maps { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
+  .maps figure { margin: 0; } .maps figure:empty { display: none; }
+  .maps svg { width: 100%; height: auto; background: var(--map); border: 1px solid var(--line); border-radius: 10px; display: block; }
+  figcaption { font-size: .78rem; color: var(--dim); margin-top: 6px; }
+  .note { color: var(--warn); font-size: .92rem; margin: 12px 0 0; } .note::before { content: "⚠ "; }
+  .fine { color: var(--dim); font-size: .82rem; margin: 12px 0 0; }
+  .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); font-size: .9rem; color: var(--dim); }
+  .actions .sp { flex: 1; }
+  table.hist { width: 100%; border-collapse: collapse; font-size: .92rem; font-variant-numeric: tabular-nums; }
+  table.hist td { padding: 8px 10px 8px 0; border-top: 1px solid var(--line); } table.hist tr:first-child td { border-top: none; } table.hist td:last-child { text-align: right; white-space: nowrap; padding-right: 0; }
+  .empty { color: var(--dim); }
+  .histbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+  .file { position: relative; overflow: hidden; display: inline-block; } .file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+  #trend svg { width: 100%; height: auto; display: block; margin-bottom: 12px; }
+  @media print {
+    :root { --bg: #fff; --panel: #fff; --panel2: #f3f3f3; --line: #ccc; --fg: #111; --dim: #555; --warn: #8a5200; --bad: #b00020; --good: #1c7c45; --up: #00529b; --map: #fff; }
+    .noprint { display: none !important; } main { max-width: none; padding: 0; } .card { border: none; padding: 0; } .caveat { background: #fff8e6; color: #111; } .caveat b { color: #111; }
+    .badge.eyeR, .badge.eyeL { background: none; color: #111; border-color: #111; }
+  }
 </style>
 </head>
 <body>
-<h1>Home VR visual field test</h1>
-<p class="caveat"><b>Uncalibrated. Not a medical device.</b> A trend tool between clinic visits, not a replacement for the clinic test.
-All values are nominal dB. <b>A new defect or a clear drop means calling the clinic that day, not re-testing to confirm.</b></p>
+<main>
+<header><h1><span class="dot"></span>Home VR visual field test</h1><span class="sub">30-2 threshold perimetry on Meta Quest 3</span></header>
+<p class="caveat"><b>Uncalibrated. Not a medical device.</b> A trend tool between clinic visits, not a replacement for the clinic test. All values are nominal dB.
+<b>A new defect or a clear drop means calling the clinic that day, not re-testing to confirm.</b></p>
 
-<div id="setup" class="noprint">
-<h2>Settings</h2>
-<fieldset>
-  <label>Eyes <select id="eyes"><option value="R,L">right, then left</option><option value="L,R">left, then right</option><option value="R">right only</option><option value="L">left only</option></select></label>
-  <label>Pattern <select id="pattern"><option>30-2</option><option>24-2</option></select></label>
-  <label>Stimulus size <select id="size"><option value="III">Goldmann III (0.43°)</option><option value="V">Goldmann V (1.72°)</option></select></label>
-  <label>Strategy <select id="fast"><option value="0">standard ZEST (~10 min/eye)</option><option value="1">fast ZEST (~7 min/eye)</option></select></label>
-  <label>Assumed peak luminance, cd/m² <input id="peak" type="number" min="50" max="1000" step="5" value="100" style="width:5em"></label>
-  <label><input id="practice" type="checkbox" checked> practice run first</label>
-  <label><input id="fixBinocular" type="checkbox"> fixation dot in both eyes</label>
-  <label><input id="fixLarge" type="checkbox"> large fixation ring (central scotoma)</label>
-</fieldset>
-<p>Before each test: headset brightness at <b>maximum</b>, dark room, same lens spacing as last time. Both eyes stay open; no patch.</p>
-<button id="go">Enter VR and start</button>
-<button id="demo">Simulated demo (no headset)</button>
-<select id="demoKind"><option value="hemi">right hemianopia</option><option value="normal">normal</option><option value="bigbs">enlarged blind spot</option></select>
-<div id="err"></div>
+<section id="setup" class="noprint">
+<h2>New test</h2>
+<div class="card">
+  <div class="grid">
+    <div class="field"><span>Eyes</span><div class="seg" data-name="eyes">
+      <label><input type="radio" name="eyes" value="R,L" checked><span>R → L</span></label><label><input type="radio" name="eyes" value="L,R"><span>L → R</span></label>
+      <label><input type="radio" name="eyes" value="R"><span>R only</span></label><label><input type="radio" name="eyes" value="L"><span>L only</span></label></div></div>
+    <div class="field"><span>Pattern</span><div class="seg">
+      <label><input type="radio" name="pattern" value="30-2" checked><span>30-2 · 76 points</span></label><label><input type="radio" name="pattern" value="24-2"><span>24-2 · 54 points</span></label></div></div>
+    <div class="field"><span>Stimulus size</span><div class="seg">
+      <label><input type="radio" name="size" value="III" checked><span>III · 0.43°</span></label><label><input type="radio" name="size" value="V"><span>V · 1.72°</span></label></div>
+      <div class="hint">III matches the clinic test. V reaches deeper into damaged areas.</div></div>
+    <div class="field"><span>Strategy</span><div class="seg">
+      <label><input type="radio" name="fast" value="0" checked><span>Standard</span></label><label><input type="radio" name="fast" value="1"><span>Fast</span></label></div>
+      <div class="hint">About 10 or 7 minutes per eye.</div></div>
+    <div class="field"><span>Assumed peak luminance, cd/m²</span><input id="peak" type="number" min="50" max="1000" step="5" value="100">
+      <div class="hint">Sets the dB scale. Keep it the same between tests.</div></div>
+    <div class="field"><span>Options</span>
+      <label class="switch"><input id="practice" type="checkbox" checked>Practice run first</label>
+      <label class="switch"><input id="fixBinocular" type="checkbox">Fixation dot in both eyes</label>
+      <label class="switch"><input id="fixLarge" type="checkbox">Large fixation ring (central scotoma)</label></div>
+  </div>
+  <div class="start">
+    <ul class="checks"><li>Headset brightness at maximum</li><li>Dark, quiet room; same lens spacing as last time</li><li>Both eyes open, no patch. Trigger or pinch = seen, grip = pause</li></ul>
+    <button id="go" class="primary">Enter VR and start</button>
+  </div>
+  <div id="err"></div>
+  <div class="demo">No headset? <select id="demoKind"><option value="hemi">right hemianopia</option><option value="normal">normal field</option><option value="bigbs">enlarged blind spot</option></select><button id="demo">Run simulated demo</button></div>
 </div>
+</section>
 
-<div id="results"></div>
+<section id="results"></section>
 
-<div id="history" class="noprint">
-<h2>History (stored in this browser only)</h2>
-<div id="hist"></div>
-<button id="expAll">Export all history (JSON)</button>
-<label style="display:inline">Import JSON <input id="imp" type="file" accept=".json"></label>
-</div>
+<section id="history" class="noprint">
+<h2>History <span style="text-transform:none;letter-spacing:0;font-weight:400">· stored in this browser only</span></h2>
+<div class="card"><div id="trend"></div><div id="hist"></div>
+<div class="histbar"><button id="expAll">Export all (JSON)</button><span class="file"><button tabindex="-1">Import JSON</button><input id="imp" type="file" accept=".json" aria-label="Import JSON"></span></div></div>
+</section>
+</main>
 
 <script src="exam.js"></script>
 <script src="xr.js"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const KEY = 'vfq.history.v1';
+const KEY = 'vfq.history.v1', SKEY = 'vfq.settings.v1';
 const LABEL = 'home VR perimetry, uncalibrated, not a medical device';
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const radio = name => document.querySelector(`input[name=${name}]:checked`).value;
+const fmtDate = s => new Date(s).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 function loadHist() { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { return []; } }
 function saveHist(h) { try { localStorage.setItem(KEY, JSON.stringify(h)); return true; } catch (e) { $('err').textContent = 'Could not save history in this browser: ' + e.message + '. Export the results now.'; return false; } }
@@ -70,65 +142,82 @@ function download(name, text, type) {
   document.body.appendChild(a); a.click(); a.remove();
 }
 function settingsFromForm() {
-  return { eyes: $('eyes').value.split(','), pattern: $('pattern').value, size: $('size').value, fast: $('fast').value === '1',
+  return { eyes: radio('eyes').split(','), pattern: radio('pattern'), size: radio('size'), fast: radio('fast') === '1',
            peak: +$('peak').value || 100, practice: $('practice').checked, fixBinocular: $('fixBinocular').checked, fixLarge: $('fixLarge').checked };
+}
+function rememberSettings() { try { const s = settingsFromForm(); s.eyes = s.eyes.join(','); s.fast = s.fast ? '1' : '0'; localStorage.setItem(SKEY, JSON.stringify(s)); } catch (e) { /* private mode */ } }
+function restoreSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SKEY) || 'null'); if (!s) return;
+    for (const k of ['eyes', 'pattern', 'size', 'fast']) { const el = document.querySelector(`input[name=${k}][value="${s[k]}"]`); if (el) el.checked = true; }
+    if (s.peak) $('peak').value = s.peak;
+    for (const k of ['practice', 'fixBinocular', 'fixLarge']) if (typeof s[k] === 'boolean') $(k).checked = s[k];
+  } catch (e) { /* ignore */ }
 }
 const shown = p => p.est === null ? '·' : p.flag === 'floor' ? '<' + p.floor : p.flag === 'ceil' ? '≥40' : String(Math.round(p.est));
 
 // One field map as SVG. mode: 'num' | 'grey' | 'diff'
 function mapSvg(r, mode, base) {
   const S = 7, W = 60 * S + 40, c = v => 20 + (v + 30) * S, cy = v => 20 + (30 - v) * S;
-  let h = `<svg viewBox="0 0 ${W} ${W}" width="${W}" height="${W}" role="img" style="background:#fff;border:1px solid #ccc">`;
+  let h = `<svg viewBox="0 0 ${W} ${W}" role="img">`;
   if (mode === 'grey') for (const p of r.points) {
     if (p.est === null) continue;
-    const g = p.flag === 'floor' ? 0 : Math.round(255 * Math.min(1, Math.max(0.08, (p.est - r.floorDb) / (34 - r.floorDb))));
-    h += `<rect x="${c(p.x - 3)}" y="${cy(p.y + 3)}" width="${6 * S}" height="${6 * S}" fill="rgb(${g},${g},${g})"/>`;
+    const g = p.flag === 'floor' ? 0 : Math.round(255 * Math.min(1, Math.max(0.1, (p.est - r.floorDb) / (34 - r.floorDb))));
+    h += `<rect x="${c(p.x - 3)}" y="${cy(p.y + 3)}" width="${6 * S}" height="${6 * S}" fill="rgb(${g},${g},${g})" stroke="var(--line)" stroke-width=".6"/>`;
   }
-  h += `<line x1="${c(-30)}" y1="${cy(0)}" x2="${c(30)}" y2="${cy(0)}" stroke="#999" stroke-width="1"/><line x1="${c(0)}" y1="${cy(-30)}" x2="${c(0)}" y2="${cy(30)}" stroke="#999" stroke-width="1"/>`;
-  for (const t of [-30, -20, -10, 10, 20, 30]) h += `<line x1="${c(t)}" y1="${cy(0) - 3}" x2="${c(t)}" y2="${cy(0) + 3}" stroke="#999"/><line x1="${c(0) - 3}" y1="${cy(t)}" x2="${c(0) + 3}" y2="${cy(t)}" stroke="#999"/>`;
+  const ax = mode === 'grey' ? '#8a93a3' : 'var(--line)';
+  h += `<line x1="${c(-30)}" y1="${cy(0)}" x2="${c(30)}" y2="${cy(0)}" stroke="${ax}"/><line x1="${c(0)}" y1="${cy(-30)}" x2="${c(0)}" y2="${cy(30)}" stroke="${ax}"/>`;
+  for (const t of [-30, -20, -10, 10, 20, 30]) h += `<line x1="${c(t)}" y1="${cy(0) - 3}" x2="${c(t)}" y2="${cy(0) + 3}" stroke="${ax}"/><line x1="${c(0) - 3}" y1="${cy(t)}" x2="${c(0) + 3}" y2="${cy(t)}" stroke="${ax}"/>`;
   const bs = r.blindSpot && r.blindSpot.state === 'found' ? r.blindSpot : null;
-  if (bs) h += `<path d="M${c(bs.x)} ${cy(bs.y) - 5} l5 9 h-10 z" fill="${mode === 'grey' ? '#e07000' : 'none'}" stroke="#e07000" stroke-width="1.5"><title>blind spot located here</title></path>`;
+  if (bs) h += `<path d="M${c(bs.x)} ${cy(bs.y) - 5} l5 9 h-10 z" fill="${mode === 'grey' ? 'var(--accent)' : 'none'}" stroke="var(--accent)" stroke-width="1.5"><title>blind spot located here</title></path>`;
   if (mode !== 'grey') for (const p of r.points) {
-    let txt, fill = '#111', extra = '';
-    if (mode === 'num') { txt = shown(Object.assign({ floor: r.floorDb }, p)); if (p.flag === 'floor') extra = ' font-weight="700"'; if (p.nearBlindSpot) fill = '#a05a00'; }
+    let txt, fill = 'var(--fg)', extra = '';
+    if (mode === 'num') { txt = shown(Object.assign({ floor: r.floorDb }, p)); if (p.flag === 'floor') { extra = ' font-weight="700"'; fill = 'var(--bad)'; } if (p.nearBlindSpot) fill = 'var(--accent)'; }
     else {
       const q = base.points.find(b => b.x === p.x && b.y === p.y);
-      if (!q || q.est === null || p.est === null) txt = '·';
+      if (!q || q.est === null || p.est === null) { txt = '·'; fill = 'var(--dim)'; }
       else {
         const lo = Math.max(r.floorDb, base.floorDb), d = Math.round(Math.max(lo, p.est) - Math.max(lo, q.est));
         const cens = p.flag === 'floor' || q.flag === 'floor';
         txt = (d > 0 ? '+' : d < 0 ? '−' : '') + Math.abs(d) + (cens && d !== 0 ? '*' : '');
-        fill = d <= -4 ? '#b00020' : d >= 4 ? '#00529b' : '#666'; if (Math.abs(d) >= 4) extra = ' font-weight="700"';
+        fill = d <= -4 ? 'var(--bad)' : d >= 4 ? 'var(--up)' : 'var(--dim)'; if (Math.abs(d) >= 4) extra = ' font-weight="700"';
       }
     }
-    h += `<text x="${c(p.x)}" y="${cy(p.y) + 4.5}" text-anchor="middle" font-size="12.5" font-family="system-ui,sans-serif" fill="${fill}"${extra}>${esc(txt)}</text>`;
+    h += `<text x="${c(p.x)}" y="${cy(p.y) + 4.5}" text-anchor="middle" font-size="12.5" font-family="system-ui,sans-serif" style="fill:${fill};font-variant-numeric:tabular-nums"${extra}>${esc(txt)}</text>`;
   }
-  h += `<text x="${c(-30)}" y="14" font-size="11" fill="#666">left field</text><text x="${c(30)}" y="14" font-size="11" fill="#666" text-anchor="end">right field</text></svg>`;
+  h += `<text x="${c(-30)}" y="14" font-size="10.5" style="fill:var(--dim)">left field</text><text x="${c(30)}" y="14" font-size="10.5" text-anchor="end" style="fill:var(--dim)">right field</text></svg>`;
   return h;
 }
 
+function tile(k, v, cls) { return `<div class="tile ${cls || ''}"><div class="k">${k}</div><div class="v">${v}</div></div>`; }
+function rateTile(k, a, b, warnAt, badAt) {
+  if (!b) return tile(k, '<small>not measured</small>');
+  const p = a / b; return tile(k, `${Math.round(100 * p)}% <small>${a}/${b}</small>`, p >= badAt ? 'bad' : p >= warnAt ? 'warn' : 'ok');
+}
 function eyeCard(r, idx) {
-  const q = r.reliability, frac = (a, b) => b ? `${a}/${b} (${Math.round(100 * a / b)}%)` : 'not measured';
+  const q = r.reliability;
   const hist = loadHist().filter(h => h.eye === r.eye && h.pattern === r.pattern && h.startedAt !== r.startedAt).sort((a, b) => a.startedAt < b.startedAt ? 1 : -1);
   const v = r.xr && r.xr.views && r.xr.views[r.eye];
-  let h = `<div class="eye" data-idx="${idx}"><div class="tag">${esc(LABEL)}</div>
-  <h3>${r.eye === 'R' ? 'Right' : 'Left'} eye · ${esc(r.pattern)} · size ${esc(r.settings.size)} · ${r.settings.fast ? 'fast' : 'standard'} ZEST · ${esc(new Date(r.startedAt).toLocaleString())}${r.simulated ? ' · SIMULATED' : ''}</h3>
+  return `<div class="card eye" data-idx="${idx}"><div class="tag">${esc(LABEL)}</div>
+  <div class="eyehead"><span class="badge eye${r.eye}">${r.eye === 'R' ? 'Right eye' : 'Left eye'}</span><h3>${esc(fmtDate(r.startedAt))}</h3>${r.simulated ? '<span class="badge sim">simulated</span>' : ''}${r.complete ? '' : '<span class="badge sim">incomplete</span>'}</div>
+  <div class="meta">${esc(r.pattern)} · Goldmann ${esc(r.settings.size)} · ${r.settings.fast ? 'fast' : 'standard'} ZEST · measurable ${r.floorDb}–40 dB at assumed peak ${r.settings.peak} cd/m²</div>
+  <div class="tiles">
+    ${tile('Mean sensitivity', `${r.meanSensitivity.toFixed(1)} <small>dB</small>`)}
+    ${tile('Points at floor', `${r.nFloor} <small>of ${r.points.length}</small>`)}
+    ${tile('Duration', `${(r.durationMs / 60000).toFixed(1)} <small>min</small>`)}
+    ${r.blindSpot.state === 'found' ? rateTile('Fixation losses', q.fixationLosses, q.fixationTrials, 0.2, 0.33) : tile('Fixation losses', '<small>monitoring off</small>', 'warn')}
+    ${rateTile('False positives', q.falsePos, q.falsePosTrials, 0.15, 0.25)}
+    ${rateTile('False negatives', q.falseNeg, q.falseNegTrials, 0.2, 0.33)}
+  </div>
   <div class="maps">
-    <figure>${mapSvg(r, 'num')}<figcaption>Sensitivity, nominal dB (uncalibrated). &lt;${r.floorDb} = not seen at brightest. Brown = beside blind spot. △ = blind spot found.</figcaption></figure>
-    <figure>${mapSvg(r, 'grey')}<figcaption>Greyscale of the same values (black = not seen at brightest).</figcaption></figure>
+    <figure>${mapSvg(r, 'num')}<figcaption>Sensitivity, nominal dB. Red &lt;${r.floorDb} = not seen at brightest. Orange = beside the blind spot, △ = blind spot found.</figcaption></figure>
+    <figure>${mapSvg(r, 'grey')}<figcaption>Greyscale of the same values. Black = not seen at brightest.</figcaption></figure>
     <figure class="diff"></figure>
   </div>
-  <table>
-    <tr><th>Mean sensitivity</th><td>${r.meanSensitivity} dB (floor points counted as ${r.floorDb})</td><th>Duration</th><td>${(r.durationMs / 60000).toFixed(1)} min, ${r.presentations} presentations</td></tr>
-    <tr><th>Points at floor / ceiling</th><td>${r.nFloor} / ${r.nCeil} of ${r.points.length}</td><th>Measurable range</th><td>${r.floorDb}–40 dB at assumed peak ${r.settings.peak} cd/m²</td></tr>
-    <tr><th>Fixation losses</th><td>${r.blindSpot.state === 'found' ? frac(q.fixationLosses, q.fixationTrials) : 'monitoring off'}</td><th>False positives</th><td>${frac(q.falsePos, q.falsePosTrials)}</td></tr>
-    <tr><th>False negatives</th><td>${frac(q.falseNeg, q.falseNegTrials)}</td><th>Untimely presses</th><td>${q.untimely}${q.medianRtMs ? ' · median reaction ' + q.medianRtMs + ' ms' : ''}</td></tr>
-    ${v ? `<tr><th>Display field (this eye)</th><td colspan="3">left ${v.left}°, right ${v.right}°, up ${v.up}°, down ${v.down}° · ${v.pxPerDeg} px/deg · foveation ${r.xr.fixedFoveation === null ? 'not settable' : r.xr.fixedFoveation}${v.outside.length ? ' · <span class="note">' + v.outside.length + ' points outside display</span>' : ''}</td></tr>` : ''}
-  </table>
   ${r.notes.map(n => `<p class="note">${esc(n)}</p>`).join('')}
-  <p class="noprint">Compare with: <select class="cmp"><option value="">(none)</option>${hist.map(b => `<option value="${esc(b.startedAt)}">${esc(new Date(b.startedAt).toLocaleString())} · MS ${b.meanSensitivity}${b.settings.size !== r.settings.size || b.settings.peak !== r.settings.peak ? ' · different settings' : ''}</option>`).join('')}</select>
-  <button class="xjson">Export JSON</button><button class="xcsv">Export CSV</button></p></div>`;
-  return h;
+  <p class="fine">Mean counts floor points as ${r.floorDb} dB · ${r.presentations} presentations · ${r.nCeil} at ceiling · ${q.untimely} untimely presses${q.medianRtMs ? ' · median reaction ' + q.medianRtMs + ' ms' : ''}${v ? ` · display field L ${v.left}° R ${v.right}° U ${v.up}° D ${v.down}°, ${v.pxPerDeg} px/deg, foveation ${r.xr.fixedFoveation === null ? 'not settable' : r.xr.fixedFoveation}${v.outside.length ? ', <b>' + v.outside.length + ' points outside display</b>' : ''}` : ''}</p>
+  <div class="actions noprint">Compare with <select class="cmp"><option value="">none</option>${hist.map(b => `<option value="${esc(b.startedAt)}">${esc(fmtDate(b.startedAt))} · ${b.meanSensitivity} dB${b.settings.size !== r.settings.size || b.settings.peak !== r.settings.peak ? ' · different settings' : ''}</option>`).join('')}</select>
+  <span class="sp"></span><button class="xjson">Export JSON</button><button class="xcsv">Export CSV</button></div></div>`;
 }
 
 let current = [];
@@ -138,7 +227,7 @@ function csvOf(r) {
   for (const p of r.points) rows.push([r.eye, p.x, p.y, p.est, p.flag, p.n, p.sd, p.nearBlindSpot ? 1 : 0].join(','));
   return rows.join('\n') + '\n';
 }
-function showResults(list) {
+function showResults(list, scroll) {
   current = list;
   const el = $('results');
   el.innerHTML = list.length ? '<h2>Results</h2>' + list.map(eyeCard).join('') + '<button class="noprint" onclick="window.print()">Print / save as PDF</button>' : '';
@@ -148,35 +237,56 @@ function showResults(list) {
     card.querySelector('.xcsv').onclick = () => download(`vf_${r.eye}_${stamp}.csv`, csvOf(r), 'text/csv');
     card.querySelector('.cmp').onchange = (ev) => {
       const b = loadHist().find(h => h.eye === r.eye && h.startedAt === ev.target.value), fig = card.querySelector('.diff');
-      fig.innerHTML = b ? mapSvg(r, 'diff', b) + `<figcaption>Change vs ${esc(new Date(b.startedAt).toLocaleDateString())}, dB. Red = lower now, blue = higher. * = one value is at floor (change is a bound).</figcaption>` : '';
+      fig.innerHTML = b ? mapSvg(r, 'diff', b) + `<figcaption>Change since ${esc(new Date(b.startedAt).toLocaleDateString())}, dB. Red = lower now, blue = higher (4 dB or more). * = one value is at floor, so the change is a bound.</figcaption>` : '';
     };
   });
-  if (list.length) el.scrollIntoView();
+  if (list.length && scroll) el.scrollIntoView({ behavior: 'smooth' });
+}
+// Mean sensitivity over time, one line per eye.
+function trendSvg(h) {
+  const real = h.filter(r => r.meanSensitivity !== null).sort((a, b) => a.startedAt < b.startedAt ? -1 : 1);
+  if (real.length < 2) return '';
+  const W = 1000, H = 150, L = 34, R = 12, T = 14, B = 24;
+  const t0 = +new Date(real[0].startedAt), t1 = +new Date(real[real.length - 1].startedAt), span = Math.max(1, t1 - t0);
+  const vs = real.map(r => r.meanSensitivity), lo = Math.floor(Math.min(...vs) - 1), hi = Math.ceil(Math.max(...vs) + 1);
+  const X = r => L + (W - L - R) * (+new Date(r.startedAt) - t0) / span, Y = v => T + (H - T - B) * (hi - v) / (hi - lo);
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Mean sensitivity over time">`;
+  for (const v of [lo, (lo + hi) / 2, hi]) s += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end" font-size="11" style="fill:var(--dim)">${Math.round(v)}</text>`;
+  for (const [eye, col] of [['R', 'var(--accent)'], ['L', 'var(--up)']]) {
+    const e = real.filter(r => r.eye === eye); if (!e.length) continue;
+    s += `<polyline fill="none" stroke="${col}" stroke-width="2" points="${e.map(r => X(r).toFixed(1) + ',' + Y(r.meanSensitivity).toFixed(1)).join(' ')}"/>`;
+    for (const r of e) s += `<circle cx="${X(r).toFixed(1)}" cy="${Y(r.meanSensitivity).toFixed(1)}" r="4" fill="${r.simulated ? 'var(--panel)' : col}" stroke="${col}" stroke-width="2"><title>${esc(fmtDate(r.startedAt))} · ${eye} · ${r.meanSensitivity} dB${r.simulated ? ' · simulated' : ''}</title></circle>`;
+  }
+  s += `<text x="${L}" y="${H - 6}" font-size="11" style="fill:var(--dim)">${esc(new Date(t0).toLocaleDateString())}</text><text x="${W - R}" y="${H - 6}" font-size="11" text-anchor="end" style="fill:var(--dim)">${esc(new Date(t1).toLocaleDateString())}</text>`;
+  s += `<text x="${W / 2}" y="${H - 6}" font-size="11" text-anchor="middle" style="fill:var(--dim)">mean sensitivity, nominal dB · <tspan style="fill:var(--accent)">● right</tspan> <tspan style="fill:var(--up)">● left</tspan> · hollow = simulated</text></svg>`;
+  return s;
 }
 function renderHist() {
   const h = loadHist().sort((a, b) => a.startedAt < b.startedAt ? 1 : -1);
-  $('hist').innerHTML = h.length ? '<table>' + h.map((r, i) => `<tr><td>${esc(new Date(r.startedAt).toLocaleString())}</td><td>${r.eye}</td><td>${esc(r.pattern)} ${esc(r.settings.size)}</td><td>MS ${r.meanSensitivity}</td><td>${r.nFloor} at floor</td><td>${r.simulated ? 'simulated' : ''}${r.complete ? '' : ' incomplete'}</td><td><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="view">view</button><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="del">delete</button></td></tr>`).join('') + '</table>' : '<p>No stored tests.</p>';
-  $('hist').querySelectorAll('.view').forEach(b => b.onclick = () => showResults(loadHist().filter(r => r.startedAt === b.dataset.s && r.eye === b.dataset.e)));
+  $('trend').innerHTML = trendSvg(h);
+  $('hist').innerHTML = h.length ? '<table class="hist">' + h.map(r => `<tr><td>${esc(fmtDate(r.startedAt))}</td><td><span class="badge eye${r.eye}">${r.eye}</span></td><td>${esc(r.pattern)} · ${esc(r.settings.size)}</td><td>${r.meanSensitivity} dB</td><td>${r.nFloor} at floor</td><td>${r.simulated ? '<span class="badge sim">simulated</span>' : ''}${r.complete ? '' : ' <span class="badge sim">incomplete</span>'}</td><td><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="view">View</button><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="del ghost" aria-label="Delete">✕</button></td></tr>`).join('') + '</table>' : '<p class="empty">No stored tests yet. Results appear here after each run.</p>';
+  $('hist').querySelectorAll('.view').forEach(b => b.onclick = () => showResults(loadHist().filter(r => r.startedAt === b.dataset.s && r.eye === b.dataset.e), true));
   $('hist').querySelectorAll('.del').forEach(b => b.onclick = () => { if (confirm('Delete this stored test?')) { saveHist(loadHist().filter(r => !(r.startedAt === b.dataset.s && r.eye === b.dataset.e))); renderHist(); } });
 }
-function finishRun(results, xrInfo) {
+function finishRun(results, xrInfo, scroll) {
   results.forEach(r => { r.xr = xrInfo || null; });
   const keep = results.filter(r => r.points.some(p => p.est !== null));
   if (keep.length) { const h = loadHist(); keep.forEach(r => h.push(Object.assign({}, r, { trials: undefined }))); saveHist(h); }   // per-trial log is in the export only
-  showResults(keep); renderHist();
+  showResults(keep, scroll !== false); renderHist();
   if (xrInfo && xrInfo.error) $('err').textContent = 'Rendering error: ' + xrInfo.error;
 }
 
-$('go').onclick = () => { $('err').textContent = ''; VFXR.run(settingsFromForm(), finishRun, e => { $('err').textContent = e.message || String(e); }); };
-$('demo').onclick = () => {
+$('go').onclick = () => { $('err').textContent = ''; rememberSettings(); VFXR.run(settingsFromForm(), finishRun, e => { $('err').textContent = e.message || String(e); }); };
+function demo(scroll) {
   const s = settingsFromForm(), kind = $('demoKind').value;
   const out = s.eyes.map(eye => {
     const f = (x, y) => VF.inBlindSpot(x, y, eye, kind === 'bigbs' ? 8 : 0, kind === 'bigbs' ? 10 : 0) ? -100 : kind === 'hemi' && x > 0 ? -100 : 32 - 0.25 * Math.hypot(x, y);
     const r = VF.runVirtual(new VF.EyeTest(Object.assign({}, s, { eye })), VF.makeObserver(f, { fnr: 0.01 }));
     r.simulated = true; return r;
   });
-  finishRun(out, null);
-};
+  finishRun(out, null, scroll);
+}
+$('demo').onclick = () => demo(true);
 $('expAll').onclick = () => download('vf_history.json', JSON.stringify(loadHist(), null, 1), 'application/json');
 $('imp').onchange = async (ev) => {
   try {
@@ -186,9 +296,10 @@ $('imp').onchange = async (ev) => {
     saveHist(h); renderHist();
   } catch (e) { $('err').textContent = 'Import failed: ' + e.message; }
 };
-if (!navigator.xr) { $('go').disabled = true; $('err').textContent = 'WebXR is not available in this browser. Open this page in the Quest browser over HTTPS (or localhost via adb reverse).'; }
+restoreSettings();
+if (!navigator.xr) { $('go').disabled = true; $('err').textContent = 'WebXR is not available in this browser. Open this page in the Quest browser.'; }
 renderHist();
-if (location.hash.startsWith('#demo=')) { $('demoKind').value = location.hash.slice(6); $('demo').click(); }
+if (location.hash.startsWith('#demo=')) { $('demoKind').value = location.hash.slice(6); demo(false); const c = document.querySelector('.cmp'); if (c && c.options.length > 1) { c.selectedIndex = 1; c.onchange({ target: c }); } }
 </script>
 </body>
 </html>
