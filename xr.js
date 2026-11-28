@@ -14,18 +14,12 @@
   const FS = `#version 300 es
   precision highp float;
   in vec2 vP; out vec4 o;
-  uniform int uMode;            // 0 stimulus (luminance increment, dithered), 1 dot, 2 ring, 3 display-check tile
-  uniform float uBgLin, uBgEnc, uDelta, uSeed, uGamma; uniform vec3 uColor; uniform ivec2 uPat;
+  uniform int uMode;            // 0 stimulus (luminance increment, dithered), 1 dot, 2 ring, 3 display-check flat disc at encoded level uDelta
+  uniform float uBgLin, uBgEnc, uDelta, uSeed, uGamma; uniform vec3 uColor;
   float enc(float l) { if (uGamma > 0.0) return pow(max(l, 0.0), 1.0 / uGamma); return l <= 0.0031308 ? 12.92 * l : 1.055 * pow(l, 1.0 / 2.4) - 0.055; }
   float hash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
   void main() {
-    if (uMode == 3) {   // top half: black/white pixel pattern; bottom half: the solid grey it should match
-      if (max(abs(vP.x), abs(vP.y)) > 1.0) discard;
-      ivec2 fc = ivec2(gl_FragCoord.xy);
-      bool on = uPat.y == 0 ? ((fc.x + fc.y) % 2 == 0) : (fc.x % uPat.x == 0 && fc.y % uPat.y == 0);
-      float v = vP.y > 0.0 ? (on ? 1.0 : 0.0) : uDelta;
-      o = vec4(v, v, v, 1.0); return;
-    }
+    if (uMode == 3) { if (length(vP) > 1.0) discard; o = vec4(uDelta, uDelta, uDelta, 1.0); return; }
     float r = length(vP), w = fwidth(r);
     float a = uMode == 2 ? 1.0 - smoothstep(0.1 - w, 0.1 + w, abs(r - 0.9)) : 1.0 - smoothstep(1.0 - w, 1.0 + w, r);
     if (a <= 0.0) discard;
@@ -147,7 +141,8 @@
     } catch (e) { onError(e); return; }
     const info = { voice: audio.voiceName(), fixedFoveation: null, framebufferScale: null, views: {}, error: null };
     let finished = false;
-    const finish = () => { if (finished) return; finished = true; info.voiceClips = audio.clipCount(); audio.close(); onDone(sess.results(), info, sess); };
+    const dts = [];   // frame intervals during the display check: alternation only averages if frames are not dropped
+    const finish = () => { if (finished) return; finished = true; info.voiceClips = audio.clipCount(); if (dts.length > 20) { const m = dts.slice().sort((a, b) => a - b)[dts.length >> 1]; info.frameHz = Math.round(1000 / m); info.droppedPct = +(100 * dts.filter(d => d > 1.5 * m).length / dts.length).toFixed(1); } audio.close(); onDone(sess.results(), info, sess); };
     try {
       const canvas = document.createElement('canvas');
       const gl = canvas.getContext('webgl2', { xrCompatible: true, antialias: false, alpha: false, depth: false });
@@ -201,6 +196,7 @@
       };
 
       let lastT = 0, lastPerf = performance.now(), frameNo = 0;
+      if (sess.maxFrameRate) { try { const fr = xr.supportedFrameRates; if (fr && fr.length && xr.updateTargetFrameRate) await xr.updateTargetFrameRate(Math.max.apply(null, fr)); } catch (e) { /* keeps the default rate */ } }
       const now = () => lastT + (performance.now() - lastPerf);   // press time on the frame clock
       const buzz = (src) => { try { const h = src && src.gamepad && src.gamepad.hapticActuators; if (h && h[0]) h[0].pulse(0.4, 30); } catch (e) { /* no haptics */ } };
       let holdT = null, sqT = null;   // trigger or grip held for HOLD_EXIT ms ends the session; a short grip is the pause/confirm tap
@@ -215,6 +211,7 @@
       const onFrame = (t, frame) => {
         if (finished) return;
         try {
+          if (sess.maxFrameRate && lastT && dts.length < 30000) dts.push(t - lastT);
           lastT = t; lastPerf = performance.now(); frameNo++;
           if ((holdT !== null && t - holdT > HOLD_EXIT) || (sqT !== null && t - sqT > HOLD_EXIT)) { info.exitedEarly = true; xr.end(); return; }
           const pose = frame.getViewerPose(space);
@@ -251,11 +248,10 @@
               gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(textP.u.uTex, 0);
               gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
               if (out.calib) {
-                gl.useProgram(stimP.p); gl.uniform2i(stimP.u.uPat, out.calib.pat[0], out.calib.pat[1]);
-                out.calib.tiles.forEach((tl, i) => {
-                  disc(view, rot, tl.x, tl.y, tl.half / 1.15, 3, tl.level, [1, 1, 1], 0);
-                  if (i === out.calib.sel) disc(view, rot, tl.x, tl.y - tl.half - 1.2, 0.5, 1, 0, [1.0, 0.5, 0.05], 0);
-                });
+                const c = out.calib;   // ring of the candidate grey, centre alternating lo/hi on successive frames
+                disc(view, rot, c.x, c.y, c.outer / 1.15, 3, c.level, [1, 1, 1], 0);
+                disc(view, rot, c.x, c.y, c.inner / 1.15, 3, frameNo & 1 ? c.hi : c.lo, [1, 1, 1], 0);
+                for (let i = 0; i < c.n; i++) disc(view, rot, c.x + (i - (c.n - 1) / 2) * 1.6, c.y - c.outer - 1.5, 0.4, 1, 0, i === c.sel ? [1.0, 0.5, 0.05] : [0.3, 0.3, 0.32], 0);
               }
               continue;
             }

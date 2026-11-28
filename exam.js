@@ -381,7 +381,7 @@
     test_L: 'Left eye test. Keep looking at the orange dot. Press the trigger to start.',
     finished: 'All done. You can take the headset off.',
     paused: 'Paused. Press the grip button to resume, or hold it for two seconds to end the test.',
-    cal_1: 'Display check, one of three. Choose the tile where the top and bottom look equally bright. Trigger moves to the next tile. Grip confirms.',
+    cal_1: 'Display check, one of three. The centre disc flickers. Choose the grey ring that matches its brightness. Trigger steps to the next grey. Grip confirms.',
     cal_2: 'Display check, two of three.',
     cal_3: 'Display check, three of three.',
   };
@@ -441,25 +441,28 @@
     results() { return this.stages.filter(s => s.type === 'test' && !s.test.practice && s.test.startedAt).map(s => s.test.results()); }
   }
 
-  // ---- display check: does a fine black/white pattern match the grey the transfer function predicts? ----
+  // ---- display check: a disc alternating between two levels on successive frames has their mean luminance, whatever the
+  // compositor does spatially; which solid grey matches it tells the transfer function. Levels chain by bisection. ----
   const CAL_GAMMAS = [1.8, 2.0, 'srgb', 2.4, 2.6];
-  const CAL_PAGES = [{ frac: 1 / 2, pat: [2, 0] }, { frac: 1 / 4, pat: [2, 2] }, { frac: 1 / 9, pat: [3, 3] }];   // fraction of white pixels
+  const CAL_FRACS = [0.5, 0.25, 0.75];   // page 2 alternates the page-1 match with black, page 3 with white
+  const CAL_PAGES = CAL_FRACS;
   class Calibration {
-    constructor() { this.page = 0; this.sel = 2; this.picks = []; this.done = false; this.t0 = null; this.s = { peak: 100, gamma: 'srgb', pattern: '30-2' }; }
+    constructor() { this.page = 0; this.sel = 2; this.picks = []; this.done = false; this.t0 = null; this.maxFrameRate = true; this.s = { peak: 100, gamma: 'srgb', pattern: '30-2' }; }
     frame(t) {
       if (this.t0 === null) this.t0 = t;
       if (this.done) return { done: true, message: null, stim: null, fixation: false, eye: null };
-      const pg = CAL_PAGES[this.page];
+      const half = this.picks.length ? encode(0.5, this.picks[0]) : null;
+      const pair = this.page === 0 ? [0, 1] : this.page === 1 ? [0, half] : [half, 1];
       return { done: false, stim: null, fixation: false, eye: null, messageTop: true, sayKey: 'cal_' + (this.page + 1), say: SPEECH['cal_' + (this.page + 1)],
-               message: 'Display check ' + (this.page + 1) + ' of ' + CAL_PAGES.length + '\nEach tile has a fine pattern on top and plain grey below. Choose the tile where both halves look equally bright. Squinting helps.\nTrigger: next tile. Grip: confirm.',
-               calib: { sel: this.sel, pat: pg.pat, tiles: CAL_GAMMAS.map((g, i) => ({ x: (i - 2) * 6, y: -6, half: 2.3, level: encode(pg.frac, g), gamma: g })) } };
+               message: 'Display check ' + (this.page + 1) + ' of ' + CAL_PAGES.length + '\nThe centre disc flickers; the ring around it is plain grey. Step through the five greys and choose the one where the disc blends into the ring best. Judge brightness, ignore the shimmer.\nTrigger: next grey. Grip: confirm.',
+               calib: { sel: this.sel, n: CAL_GAMMAS.length, x: 0, y: -8, inner: 2.5, outer: 6, lo: pair[0], hi: pair[1], level: encode(CAL_FRACS[this.page], CAL_GAMMAS[this.sel]), gamma: CAL_GAMMAS[this.sel] } };
     }
     press(t) { if (!this.done && t - this.t0 > 300) this.sel = (this.sel + 1) % CAL_GAMMAS.length; }
     squeeze(t) { if (this.done || t - this.t0 < 600) return; this.picks.push(CAL_GAMMAS[this.sel]); this.page++; this.sel = 2; this.t0 = t; if (this.page >= CAL_PAGES.length) this.done = true; }
     setVisible() {} setHeadSpeed() {}
     results() {
       const p = this.picks, complete = p.length === CAL_PAGES.length, agree = complete && p.every(g => g === p[0]);
-      return { picks: p, complete, agree, gamma: agree ? p[0] : null, levels: CAL_PAGES.map(g => g.frac) };
+      return { picks: p, complete, agree, gamma: agree ? p[0] : null, levels: CAL_FRACS, method: 'frame-alternation' };
     }
   }
 

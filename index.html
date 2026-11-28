@@ -106,7 +106,7 @@
     <div class="field"><span>Assumed peak luminance, cd/m²</span><input id="peak" type="number" min="50" max="1000" step="5" value="100">
       <div class="hint">Sets the dB scale. Keep it the same between tests.</div></div>
     <div class="field"><span>Display transfer function</span><select id="gamma"><option value="srgb">sRGB (default)</option><option value="1.8">gamma 1.8</option><option value="2">gamma 2.0</option><option value="2.4">gamma 2.4</option><option value="2.6">gamma 2.6</option></select>
-      <button id="cal" style="margin-left:6px">Display check in headset</button><div class="hint" id="calres">Checks by eye that a fine black-and-white pattern matches the grey it should. About a minute.</div></div>
+      <button id="cal" style="margin-left:6px">Display check in headset</button><div class="hint" id="calres">Checks by eye which grey matches a disc that alternates between two levels on successive frames. About a minute.</div></div>
     <div class="field"><span>Options</span>
       <label class="switch"><input id="practice" type="checkbox" checked>Practice run first</label>
       <label class="switch"><input id="fixBinocular" type="checkbox">Fixation dot in both eyes</label>
@@ -386,11 +386,11 @@ function demo(scroll) {
 $('demo').onclick = () => demo(true);
 $('trendMetric').onchange = renderHist; $('trendPattern').onchange = renderHist;
 const CKEY = 'vfq.displaycheck.v1';
-function showCal() { try { const c = JSON.parse(localStorage.getItem(CKEY) || 'null'); if (c) $('calres').textContent = `Last check ${new Date(c.at).toLocaleDateString()}: ` + (c.agree ? (c.gamma === 'srgb' ? 'matches sRGB at all three levels.' : `matches gamma ${c.gamma} at all three levels; setting applied.`) : `levels disagree (${c.picks.map(g => g === 'srgb' ? 'sRGB' : g).join(', ')}): the display is not a clean power law or fine patterns are not averaged linearly. Treat dB values as rough.`); } catch (e) { /* ignore */ } }
+function showCal() { try { const c = JSON.parse(localStorage.getItem(CKEY) || 'null'); if (c) $('calres').textContent = `Last check ${new Date(c.at).toLocaleDateString()}: ` + (c.agree ? (c.gamma === 'srgb' ? 'matches sRGB at all three levels.' : `matches gamma ${c.gamma} at all three levels; setting applied.`) : `levels disagree (${c.picks.map(g => g === 'srgb' ? 'sRGB' : g).join(', ')}): the display is not a clean power law or alternate frames are not averaged linearly. Treat dB values as rough.`) + (c.frameHz ? ` Ran at ${c.frameHz} Hz, ${c.droppedPct}% of frames late.` : ''); } catch (e) { /* ignore */ } }
 $('cal').onclick = () => { $('err').textContent = ''; VFXR.calibrate((c, info) => {
   if (info && info.error) { $('err').textContent = 'Rendering error: ' + info.error; return; }
   if (!c.complete) { $('calres').textContent = 'Display check was not finished.'; return; }
-  try { localStorage.setItem(CKEY, JSON.stringify(Object.assign({ at: new Date().toISOString() }, c))); } catch (e) { /* private mode */ }
+  try { localStorage.setItem(CKEY, JSON.stringify(Object.assign({ at: new Date().toISOString(), frameHz: info && info.frameHz, droppedPct: info && info.droppedPct }, c))); } catch (e) { /* private mode */ }
   if (c.agree) { $('gamma').value = c.gamma === 'srgb' ? 'srgb' : String(c.gamma); rememberSettings(); }
   showCal();
 }, e => { $('err').textContent = e.message || String(e); }); };

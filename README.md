@@ -43,9 +43,11 @@ projected position. Run it in headless Chrome with `--enable-unsafe-swiftshader 
 - Optional: start each point from the previous test (tighter prior, shorter test, biased toward "no change").
 - dB on the Humphrey scale, `10 log10(10000 / dL_asb)`, background 10 cd/m2, using the transfer function and
   peak luminance in settings (default sRGB and 100 cd/m2, so nothing below ~16 dB is measurable).
-- Display check: three pages of tiles, a fine black/white pixel pattern (1/2, 1/4, 1/9 white) above a solid grey
-  computed for gamma 1.8 / 2.0 / sRGB / 2.4 / 2.6. The tile that matches tells which transfer function the
-  headset actually applies; it is adopted only if all three levels agree.
+- Display check: a disc that alternates between two levels on successive frames (mean luminance 1/2, then 1/4 and
+  3/4 by bisection from the first match) inside a ring of solid grey computed for gamma 1.8 / 2.0 / sRGB / 2.4 /
+  2.6. The grey that matches tells which transfer function the headset applies; it is adopted only if all three
+  levels agree. Pixel patterns are not used: the compositor resamples them. Assumes the panel settles within a
+  frame; the result line reports the frame rate and the share of late frames.
 - Heijl-Krakau fixation catch trials after locating the blind spot, which is located again after two consecutive
   losses; blank false-positive trials; false-negative trials 9 dB brighter than a finished estimate of >= 25 dB.
 - The display is head-locked, so head rotation during a flash moves the eyes relative to it (vestibulo-ocular
