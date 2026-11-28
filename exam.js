@@ -71,7 +71,7 @@
     if (eye === 'L') pts = pts.map(p => ({ x: -p.x, y: p.y }));
     return pts;
   }
-  const PRACTICE = [[9, 9], [-9, -9], [-9, 9], [9, -9], [3, -15], [-3, 15], [-21, 3], [21, 9], [-15, -15], [3, 3]];
+  const PRACTICE = [[9, 9], [-9, -9], [-9, 9], [9, -9], [3, -15], [-21, 3], [3, 3]];
   function blindSpotNominal(eye) { return { x: eye === 'R' ? 15 : -15, y: -1.5 }; }
   function isSeed(pattern, p) {
     const ax = Math.abs(p.x), ay = Math.abs(p.y);
@@ -152,8 +152,9 @@
       const bs = blindSpotNominal(o.eye);
       if (this.practice) {
         this.queue = [];
-        for (const [x, y] of PRACTICE) for (let k = 0; k < 2; k++) this.queue.push({ type: 'practice', x, y, db: 22 });
-        this.queue.push({ type: 'fp' }, { type: 'fp' });
+        for (const [x, y] of PRACTICE) this.queue.push({ type: 'practice', x, y, db: 22 });
+        this.queue.push({ type: 'fp' });
+        this.practiceLen = this.queue.length;
         for (let i = this.queue.length - 1; i > 0; i--) { const j = Math.floor(this.rng() * (i + 1)); [this.queue[i], this.queue[j]] = [this.queue[j], this.queue[i]]; }
         this.points = [];
       } else {
@@ -322,7 +323,7 @@
     }
     pause() { if (this.state === 'done' || this.state === 'paused') return; this.trial = null; this.shown = null; this.state = 'paused'; }
     resume(t) { if (this.state !== 'paused') return; this.state = 'gap'; this.tLast = t; this.tNext = t + 1000; }
-    get progress() { return this.practice ? 1 - this.queue.length / 22 : this.points.filter(p => p.done).length / this.points.length; }
+    get progress() { return this.practice ? 1 - this.queue.length / this.practiceLen : this.points.filter(p => p.done).length / this.points.length; }
 
     results() {
       const o = this.o, c = this.c, lo = this.lo;
@@ -397,7 +398,7 @@
       this.eyes.forEach((eye, i) => {
         if (i > 0) msg('Rest. Close your eyes for a minute.\n\nPress trigger when ready for the ' + EYE_NAME[eye] + ' eye.', 'rest_' + eye);
         if (i === 0 && s.practice) {
-          msg('Practice, ' + EYE_NAME[eye] + ' eye. About 40 seconds.\n\nPress trigger to start.', 'practice_' + eye);
+          msg('Practice, ' + EYE_NAME[eye] + ' eye. About 15 seconds.\n\nPress trigger to start.', 'practice_' + eye);
           test(eye, true);
           this.stages.push({ type: 'msg', text: null, practiceSummary: true, sayKey: 'practice_done', say: SPEECH.practice_done });
         }
