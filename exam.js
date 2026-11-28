@@ -369,27 +369,42 @@
 
   // ---- whole session: prompts, practice, eyes ----
   const EYE_NAME = { R: 'RIGHT', L: 'LEFT' };
+  // Spoken prompts. Each key has a pre-recorded clip in audio/<key>.mp3 (tools/make_voice.py); the text is the fallback for browser speech.
+  const SPEECH = {
+    intro: 'Welcome. Check that the headset brightness is at maximum. Keep both eyes open, and look at the orange dot the whole time. Press the trigger whenever you see a flash. Press the trigger now to continue.',
+    rest_R: 'Time for a rest. Press the trigger when you are ready for the right eye.',
+    rest_L: 'Time for a rest. Press the trigger when you are ready for the left eye.',
+    practice_R: 'Practice round, right eye. Press the trigger to start.',
+    practice_L: 'Practice round, left eye. Press the trigger to start.',
+    practice_done: 'Practice finished. Press the trigger to continue.',
+    test_R: 'Right eye test. Keep looking at the orange dot. Press the trigger to start.',
+    test_L: 'Left eye test. Keep looking at the orange dot. Press the trigger to start.',
+    finished: 'All done. You can take the headset off.',
+    paused: 'Paused. Press the grip button to resume.',
+    cal_1: 'Display check, one of three. Choose the tile where the top and bottom look equally bright. Trigger moves to the next tile. Grip confirms.',
+    cal_2: 'Display check, two of three.',
+    cal_3: 'Display check, three of three.',
+  };
   class Session {
     constructor(settings) {
       const s = this.s = Object.assign({}, DEFAULTS, settings);
       this.eyes = s.eyes || ['R', 'L'];
       this.notice = '';
       this.stages = [];
-      const msg = (text, say) => this.stages.push({ type: 'msg', text, say });   // say: what is spoken, shorter than the panel
+      const msg = (text, key) => this.stages.push({ type: 'msg', text, sayKey: key, say: SPEECH[key] });
       const test = (eye, practiceRun) => this.stages.push({ type: 'test', test: new EyeTest(Object.assign({}, s, { eye, practiceRun, pattern: practiceRun ? '30-2' : s.pattern, priorMap: s.priorMaps ? s.priorMaps[eye] : null, priorSource: s.priorSources ? s.priorSources[eye] : null, seed: s.seed === undefined ? undefined : s.seed + this.stages.length })) });
-      msg('Home visual field test\nUncalibrated. Not a medical device.\n\nHeadset brightness at MAXIMUM. Dark, quiet room.\nKeep both eyes open. Look at the orange dot the whole time.\nPress the trigger (or pinch) whenever you see a flash anywhere.\nYou will miss many flashes. That is expected.\nGrip button pauses.\n\nPress trigger to continue.',
-          'Welcome. Check the headset brightness is at maximum. Keep both eyes open, and look at the orange dot the whole time. Press the trigger whenever you see a flash. Press the trigger now to continue.');
+      msg('Home visual field test\nUncalibrated. Not a medical device.\n\nHeadset brightness at MAXIMUM. Dark, quiet room.\nKeep both eyes open. Look at the orange dot the whole time.\nPress the trigger (or pinch) whenever you see a flash anywhere.\nYou will miss many flashes. That is expected.\nGrip button pauses.\n\nPress trigger to continue.', 'intro');
       this.eyes.forEach((eye, i) => {
-        if (i > 0) msg('Rest. Close your eyes for a minute.\n\nPress trigger when ready for the ' + EYE_NAME[eye] + ' eye.', 'Time for a rest. Press the trigger when you are ready for the ' + EYE_NAME[eye].toLowerCase() + ' eye.');
+        if (i > 0) msg('Rest. Close your eyes for a minute.\n\nPress trigger when ready for the ' + EYE_NAME[eye] + ' eye.', 'rest_' + eye);
         if (i === 0 && s.practice) {
-          msg('Practice, ' + EYE_NAME[eye] + ' eye. About 40 seconds.\n\nPress trigger to start.', 'Practice round, ' + EYE_NAME[eye].toLowerCase() + ' eye. Press the trigger to start.');
+          msg('Practice, ' + EYE_NAME[eye] + ' eye. About 40 seconds.\n\nPress trigger to start.', 'practice_' + eye);
           test(eye, true);
-          this.stages.push({ type: 'msg', text: null, practiceSummary: true, say: 'Practice finished. Press the trigger to continue.' });
+          this.stages.push({ type: 'msg', text: null, practiceSummary: true, sayKey: 'practice_done', say: SPEECH.practice_done });
         }
-        msg(EYE_NAME[eye] + ' eye test. About ' + (s.screen ? 3 : s.fast ? 7 : 10) + ' minutes.\nThe flashes appear to your ' + EYE_NAME[eye] + ' eye only.\nKeep looking at the orange dot.\n\nPress trigger to start.', EYE_NAME[eye][0] + EYE_NAME[eye].slice(1).toLowerCase() + ' eye test. Keep looking at the orange dot. Press the trigger to start.');
+        msg(EYE_NAME[eye] + ' eye test. About ' + (s.screen ? 3 : s.fast ? 7 : 10) + ' minutes.\nThe flashes appear to your ' + EYE_NAME[eye] + ' eye only.\nKeep looking at the orange dot.\n\nPress trigger to start.', 'test_' + eye);
         test(eye, false);
       });
-      msg('Finished. Take the headset off.\n\nPress trigger to exit.', 'All done. You can take the headset off.');
+      msg('Finished. Take the headset off.\n\nPress trigger to exit.', 'finished');
       this.i = 0; this.t0 = null; this.userPaused = false; this.hidden = false; this.done = false;
     }
     get stage() { return this.stages[this.i]; }
@@ -402,11 +417,11 @@
         let text = st.text;
         if (st.practiceSummary) { const r = this.stages[this.i - 1].test.c; text = 'Practice done: you responded to ' + r.practiceSeen + ' of ' + r.practiceN + ' flashes.\n\nPress trigger to continue.'; }
         if (this.i === 0 && this.notice) text += '\n\n' + this.notice;
-        return { done: false, message: text, say: st.say, stim: null, fixation: false, eye: null };
+        return { done: false, message: text, say: st.say, sayKey: st.sayKey, stim: null, fixation: false, eye: null };
       }
       const out = st.test.frame(t);
       if (out.done) { this._advance(t); return this.frame(t); }
-      if (this.userPaused || this.hidden) { out.message = 'Paused (' + Math.round(100 * st.test.progress) + '% done).\n\nGrip button to resume.'; out.say = 'Paused.'; out.fixation = false; }
+      if (this.userPaused || this.hidden) { out.message = 'Paused (' + Math.round(100 * st.test.progress) + '% done).\n\nGrip button to resume.'; out.say = SPEECH.paused; out.sayKey = 'paused'; out.fixation = false; }
       else out.message = null;
       return out;
     }
@@ -435,7 +450,7 @@
       if (this.t0 === null) this.t0 = t;
       if (this.done) return { done: true, message: null, stim: null, fixation: false, eye: null };
       const pg = CAL_PAGES[this.page];
-      return { done: false, stim: null, fixation: false, eye: null, messageTop: true, say: 'Display check, ' + (this.page + 1) + ' of ' + CAL_PAGES.length + '. Choose the tile where the top and bottom look equally bright.',
+      return { done: false, stim: null, fixation: false, eye: null, messageTop: true, sayKey: 'cal_' + (this.page + 1), say: SPEECH['cal_' + (this.page + 1)],
                message: 'Display check ' + (this.page + 1) + ' of ' + CAL_PAGES.length + '\nEach tile has a fine pattern on top and plain grey below. Choose the tile where both halves look equally bright. Squinting helps.\nTrigger: next tile. Grip: confirm.',
                calib: { sel: this.sel, pat: pg.pat, tiles: CAL_GAMMAS.map((g, i) => ({ x: (i - 2) * 6, y: -6, half: 2.3, level: encode(pg.frac, g), gamma: g })) } };
     }
@@ -476,6 +491,6 @@
   }
   function inBlindSpot(x, y, eye, ax, ay) { const b = blindSpotNominal(eye); return ((x - b.x) / (ax || 2.75)) ** 2 + ((y - b.y) / (ay || 3.75)) ** 2 <= 1; }
 
-  return { DEFAULTS, BG_CD, DB_MAX, GOLDMANN, SPACING, grid, isSeed, Screen, Calibration, encode, decode, blindSpotNominal, hill, Zest, EyeTest, Session, mulberry32, Phi,
+  return { DEFAULTS, BG_CD, DB_MAX, GOLDMANN, SPACING, SPEECH, grid, isSeed, Screen, Calibration, encode, decode, blindSpotNominal, hill, Zest, EyeTest, Session, mulberry32, Phi,
            dbToDeltaCd, deltaCdToDb, brightestDb, floorDb, srgbEncode, srgbDecode, hensonSd, makeObserver, runVirtual, inBlindSpot };
 });

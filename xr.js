@@ -107,11 +107,22 @@
       const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + (delay || 0);
       o.frequency.value = f; g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0001, t + ms / 1000);
       o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t + ms / 1000 + 0.02); } catch (e) { /* no audio */ } };
+    // Pre-recorded prompts (audio/<key>.mp3); browser speech is the fallback when a clip is missing.
+    const clips = {}; let playing = null;
+    if (ctx && window.VF && VF.SPEECH) for (const key of Object.keys(VF.SPEECH))
+      fetch((window.VF_AUDIO_BASE || '') + 'audio/' + key + '.mp3').then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => ctx.decodeAudioData(b)).then(buf => { clips[key] = buf; }).catch(() => { /* fallback to speech */ });
     return {
+      clipCount: () => Object.keys(clips).length,
       tick: () => beep(880, 40, 0.08),
       chime: () => { beep(523, 160, 0.12); beep(784, 220, 0.12, 0.16); },
-      say: (text) => { try {
-        if (!on || !text || !synth) return;
+      say: (text, key) => { try {
+        if (!on) return;
+        if (playing) { try { playing.stop(); } catch (e) { /* already ended */ } playing = null; }
+        if (ctx && key && clips[key]) {   // pre-recorded clip
+          if (synth) synth.cancel();
+          const src = ctx.createBufferSource(); src.buffer = clips[key]; src.connect(ctx.destination); src.start(ctx.currentTime + 0.45); playing = src; return;
+        }
+        if (!text || !synth) return;
         synth.cancel();
         for (const part of text.match(/[^.!?]+[.!?]*/g) || [text]) {   // sentence by sentence: steadier pacing, and long utterances get cut off in Chromium
           const u = new SpeechSynthesisUtterance(part.trim()); const v = pickVoice();
@@ -120,7 +131,7 @@
         }
       } catch (e) { /* no speech */ } },
       voiceName: () => { const v = pickVoice(); return v ? v.name : null; },
-      close: () => { try { if (ctx) ctx.close(); if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { /* ignore */ } },
+      close: () => { try { if (playing) playing.stop(); if (ctx) ctx.close(); if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { /* ignore */ } },
     };
   }
   function run(settings, onDone, onError) { const audio = makeAudio(settings.audio !== false); return start(new VF.Session(settings), audio, onDone, onError); }
@@ -135,7 +146,7 @@
     } catch (e) { onError(e); return; }
     const info = { voice: audio.voiceName(), fixedFoveation: null, framebufferScale: null, views: {}, error: null };
     let finished = false;
-    const finish = () => { if (finished) return; finished = true; audio.close(); onDone(sess.results(), info, sess); };
+    const finish = () => { if (finished) return; finished = true; info.voiceClips = audio.clipCount(); audio.close(); onDone(sess.results(), info, sess); };
     try {
       const canvas = document.createElement('canvas');
       const gl = canvas.getContext('webgl2', { xrCompatible: true, antialias: false, alpha: false, depth: false });
@@ -217,7 +228,7 @@
           gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
           gl.clearColor(bgEnc, bgEnc, bgEnc, 1); gl.clear(gl.COLOR_BUFFER_BIT);
           gl.bindVertexArray(vao);
-          if (out.message && out.message !== texMsg) { if (!out.calib || out.message.slice(0, 16) !== (texMsg || '').slice(0, 16)) { audio.chime(); audio.say(out.say || out.message.split('\n')[0]); } setText(out.message, out.messageTop); }
+          if (out.message && out.message !== texMsg) { if (!out.calib || out.message.slice(0, 16) !== (texMsg || '').slice(0, 16)) { audio.chime(); audio.say(out.say || out.message.split('\n')[0], out.sayKey); } setText(out.message, out.messageTop); }
           for (const view of pose.views) {
             const vp = layer.getViewport(view); gl.viewport(vp.x, vp.y, vp.width, vp.height);
             const eye = view.eye === 'left' ? 'L' : view.eye === 'right' ? 'R' : null;

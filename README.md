@@ -62,3 +62,8 @@ and per-eye frustum limits (the results page reports what the headset declared).
 ## Licence
 
 Apache-2.0, see `LICENSE`.
+
+## Voice
+
+Spoken prompts are pre-recorded clips in `audio/`, rendered from `VF.SPEECH` in `exam.js` by `tools/make_voice.py`
+with Kokoro v1.0 (Apache-2.0 model and voices). Browser speech synthesis is the fallback when a clip is missing.

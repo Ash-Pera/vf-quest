@@ -4,6 +4,7 @@
 <script>
 // Fake navigator.xr: stereo views with canted rotation and asymmetric frusta, driven by rAF on a warped clock.
 'use strict';
+window.VF_AUDIO_BASE = '../';
 const SPEED = 150;   // virtual ms per real frame
 function persp(l, r, u, d) { const n = 0.1, f = 100, L = -n * Math.tan(l), R = n * Math.tan(r), T = n * Math.tan(u), B = -n * Math.tan(d);
   return new Float32Array([2 * n / (R - L), 0, 0, 0, 0, 2 * n / (T - B), 0, 0, (R + L) / (R - L), (T + B) / (T - B), -(f + n) / (f - n), -1, 0, 0, -2 * f * n / (f - n), 0]); }
