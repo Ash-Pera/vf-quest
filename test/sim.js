@@ -101,5 +101,15 @@ const maeOf = (r, field) => { let a = 0, n = 0; for (const p of r.points) { if (
   const r = VF.runVirtual(t, VF.makeObserver(fields.normal('R'), { fnr: 0.01, rng: VF.mulberry32(4) }));
   console.log(`blind-spot remaps at 50% fixation loss: ${(rem / N).toFixed(1)} per test (cap 2); head motion 10% of the time: ${r.reliability.headVoided} trials voided, complete=${r.complete}, MAE ${maeOf(r, fields.normal('R')).toFixed(2)}`);
 }
+{ // change against baseline: three earlier tests, then an unchanged field, a uniform 3 dB loss, and a new upper-right quadrant loss
+  const mk = (field, seed) => run('R', field, {}, {}, seed), base0 = fields.normal('R'), N2 = Math.max(4, Math.min(N, 12));
+  const cases = { unchanged: base0, 'uniform -3 dB': (x, y) => base0(x, y) - 3, 'new quadrant loss': (x, y) => x > 0 && y > 0 ? -100 : base0(x, y), 'new hemianopia': (x, y) => x > 0 ? -100 : base0(x, y) };
+  for (const [name, f] of Object.entries(cases)) {
+    let m = 0, sh = 0, w = 0, lm = 0;
+    for (let i = 0; i < N2; i++) { const prev = [1, 2, 3].map(k => mk(base0, 700 + 10 * i + k)), r = mk(f, 900 + i), c = VF.changeStats(r, VF.baseline(r, prev)); m += c.mean; sh += c.shift; w += c.worse; lm += c.localMean; }
+    if (name === 'new hemianopia') { let sh2 = 0; for (let i = 0; i < N2; i++) { const prev = [1, 2, 3].map(k => mk(base0, 700 + 10 * i + k)).concat([mk(f, 800 + i)]), r = mk(f, 900 + i); sh2 += VF.changeStats(r, VF.baseline(r, prev)).shift; } console.log(`baseline change (hemianopia already in 1 of 4 baseline tests): general shift ${(sh2 / N2).toFixed(2)} dB`); }
+    console.log(`baseline change (${name}): mean ${(m / N2).toFixed(2)} dB, general shift ${(sh / N2).toFixed(2)} dB, local mean ${(lm / N2).toFixed(2)} dB, points locally worse ${(w / N2).toFixed(1)}`);
+  }
+}
 { const c = new VF.Calibration(); let tt = 0; for (let pg = 0; pg < 3; pg++) { c.frame(tt); tt += 1000; c.press(tt); tt += 1000; c.press(tt); tt += 1000; c.squeeze(tt); } console.log('calibration state machine:', JSON.stringify(c.results())); }
 process.exit(fail ? 1 : 0);

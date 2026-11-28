@@ -466,6 +466,40 @@
     }
   }
 
+  // ---- change against a personal baseline ----
+  // Baseline: per-point mean and test-retest SD over earlier results (same eye, pattern, setup), at least 3 of them.
+  function baseline(r, prev) {
+    if (prev.length < 3) return null;
+    const pts = [];
+    for (const p of r.points.filter(p => !p.extra)) {
+      const v = [], fl = [];
+      for (const h of prev) { const q = h.points.find(b => b.x === p.x && b.y === p.y && !b.extra); if (q && q.est !== null) { v.push(Math.max(h.floorDb, q.est)); fl.push(q.flag === 'floor'); } }
+      if (v.length < 3) continue;
+      const m = v.reduce((a, b) => a + b, 0) / v.length, sd = Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1));
+      pts.push({ x: p.x, y: p.y, est: m, sd, n: v.length, lim: Math.max(3, 2 * sd), flag: fl.every(Boolean) ? 'floor' : '' });
+    }
+    return { points: pts, floorDb: Math.max(...prev.map(h => h.floorDb)), n: prev.length };
+  }
+  // Mean change, and the same after removing the general shift (whole-field offset: brightness setting, fog, a tired day).
+  // Shift = 85th percentile of the changes at points the baseline could see, less what noise alone puts at that percentile.
+  function changeStats(r, base) {
+    if (!base) return null;
+    const lo = Math.max(r.floorDb, base.floorDb), d = [], inf = [], sds = [];
+    for (const p of r.points) {
+      if (p.extra || p.nearBlindSpot || p.est === null) continue;
+      const q = base.points.find(b => b.x === p.x && b.y === p.y); if (!q) continue;
+      const e = { x: p.x, y: p.y, d: Math.max(lo, p.est) - Math.max(lo, q.est), lim: q.lim, informative: q.flag !== 'floor' && q.est > lo + 1 };
+      d.push(e); if (e.informative) { inf.push(e.d); sds.push([e.d, Math.max(1, q.sd) * Math.sqrt(1 + 1 / q.n)]); }
+    }
+    if (!d.length) return null;
+    const qt = (a, f) => { const s = a.slice().sort((x, y) => x - y), i = f * (s.length - 1), k = Math.floor(i); return s[k] + (s[Math.min(s.length - 1, k + 1)] - s[k]) * (i - k); };
+    const top = inf.length >= 10 ? qt(inf, 0.7) : 0;   // noise SD taken from the points that set the percentile, not from changed ones
+    const shift = inf.length >= 10 ? qt(inf, 0.85) - 1.036 * qt(sds.filter(v => v[0] >= top).map(v => v[1]), 0.5) : 0;
+    let worse = 0, better = 0, sum = 0, lsum = 0;
+    for (const e of d) { e.local = e.informative ? e.d - shift : e.d; sum += e.d; lsum += e.local; if (e.local <= -e.lim) worse++; if (e.local >= e.lim) better++; }
+    return { mean: sum / d.length, shift, localMean: lsum / d.length, worse, better, n: d.length, points: d };
+  }
+
   // ---- simulation support ----
   // Henson et al. (2000) variability, as OPI SimHenson: P(seen) = fpr + (1-fpr-fnr) * (1 - Phi((s - t)/sd)).
   function hensonSd(t, cap) { return Math.min(cap === undefined ? 6 : cap, Math.exp(-0.081 * t + 3.27)); }
@@ -495,5 +529,5 @@
   function inBlindSpot(x, y, eye, ax, ay) { const b = blindSpotNominal(eye); return ((x - b.x) / (ax || 2.75)) ** 2 + ((y - b.y) / (ay || 3.75)) ** 2 <= 1; }
 
   return { DEFAULTS, BG_CD, DB_MAX, GOLDMANN, SPACING, SPEECH, grid, isSeed, Screen, Calibration, encode, decode, blindSpotNominal, hill, Zest, EyeTest, Session, mulberry32, Phi,
-           dbToDeltaCd, deltaCdToDb, brightestDb, floorDb, srgbEncode, srgbDecode, hensonSd, makeObserver, runVirtual, inBlindSpot };
+           dbToDeltaCd, deltaCdToDb, brightestDb, floorDb, srgbEncode, srgbDecode, hensonSd, baseline, changeStats, makeObserver, runVirtual, inBlindSpot };
 });

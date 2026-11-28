@@ -53,7 +53,7 @@ projected position. Run it in headless Chrome with `--enable-unsafe-swiftshader 
 - The display is head-locked, so head rotation during a flash moves the eyes relative to it (vestibulo-ocular
   reflex). A flash shown while the head turns faster than 20 deg/s is discarded and repeated. Headset slip on the
   face cannot be measured without eye tracking.
-- Results page: half-field means, comparison with an earlier test or with a personal baseline (mean and
+- Results page: mean change, general shift and locally-worse point count against the personal baseline (not clinic MD/PSD), half-field means, comparison with an earlier test or with a personal baseline (mean and
   test-retest SD of three or more earlier tests with the same setup), trend of the mean, and a per-point slope map.
 
 ## Not yet verified on a headset

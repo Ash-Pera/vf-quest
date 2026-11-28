@@ -128,7 +128,7 @@
 
 <section id="history" class="noprint">
 <h2>History <span style="text-transform:none;letter-spacing:0;font-weight:400">· stored in this browser only</span></h2>
-<div class="card"><div class="histctl">Trend of <select id="trendMetric"><option value="all">whole field</option><option value="left">left half</option><option value="right">right half</option><option value="upper">upper half</option><option value="lower">lower half</option></select> for pattern <select id="trendPattern"></select></div><div id="trend"></div><div id="slopes"></div><div id="hist"></div>
+<div class="card"><div class="histctl">Trend of <select id="trendMetric"><option value="all">whole field</option><option value="left">left half</option><option value="right">right half</option><option value="upper">upper half</option><option value="lower">lower half</option><option value="dmean">mean change vs baseline</option><option value="dlocal">local change vs baseline</option></select> for pattern <select id="trendPattern"></select></div><div id="trend"></div><div id="slopes"></div><div id="hist"></div>
 <div class="histbar"><button id="expAll">Export all (JSON)</button><span class="file"><button tabindex="-1">Import JSON</button><input id="imp" type="file" accept=".json" aria-label="Import JSON"></span></div></div>
 </section>
 </main>
@@ -194,7 +194,7 @@ function regionMeans(r) {
   return out;
 }
 // One field map as SVG. mode: 'num' | 'grey' | 'diff' (base = earlier result or baseline) | 'custom' (base = Map "x,y" -> {txt, fill, bold})
-function mapSvg(r, mode, base) {
+function mapSvg(r, mode, base, shift) {
   const G = geom(r), S = 420 / (2 * G.half), W = 460, c = v => 20 + (v - G.cx + G.half) * S, cy = v => 20 + (G.cy + G.half - v) * S;
   const grid = r.points.filter(p => !p.extra), extras = r.points.filter(p => p.extra && p.est !== null);
   const grey = p => p.flag === 'floor' ? 0 : Math.round(255 * Math.min(1, Math.max(0.1, (p.est - r.floorDb) / (34 - r.floorDb))));
@@ -223,7 +223,7 @@ function mapSvg(r, mode, base) {
       const q = base.points.find(b => b.x === p.x && b.y === p.y && !b.extra);
       if (!q || q.est === null || p.est === null) { txt = '·'; fill = 'var(--dim)'; }
       else {
-        const lo = Math.max(r.floorDb, base.floorDb), d = Math.round(Math.max(lo, p.est) - Math.max(lo, q.est)), lim = q.lim || 4;
+        const lo = Math.max(r.floorDb, base.floorDb), inf = q.flag !== 'floor' && q.est > lo + 1, d = Math.round(Math.max(lo, p.est) - Math.max(lo, q.est) - (shift && inf ? shift : 0)), lim = q.lim || 4;
         const cens = p.flag === 'floor' || q.flag === 'floor';
         txt = (d > 0 ? '+' : d < 0 ? '−' : '') + Math.abs(d) + (cens && d !== 0 ? '*' : '');
         fill = d <= -lim ? 'var(--bad)' : d >= lim ? 'var(--up)' : 'var(--dim)'; bold = Math.abs(d) >= lim;
@@ -245,18 +245,8 @@ function comparable(r) {
 }
 const sameSetup = (a, b) => a.settings.size === b.settings.size && a.settings.peak === b.settings.peak && String(gammaOf(a)) === String(gammaOf(b));
 // Personal baseline: per-point mean and test-retest SD over earlier tests with the same setup.
-function baselineOf(r) {
-  const prev = comparable(r).filter(h => sameSetup(h, r)); if (prev.length < 3) return null;
-  const pts = [];
-  for (const p of r.points.filter(p => !p.extra)) {
-    const v = [], fl = [];
-    for (const h of prev) { const q = h.points.find(b => b.x === p.x && b.y === p.y && !b.extra); if (q && q.est !== null) { v.push(Math.max(h.floorDb, q.est)); fl.push(q.flag === 'floor'); } }
-    if (v.length < 3) continue;
-    const m = v.reduce((a, b) => a + b, 0) / v.length, sd = Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1));
-    pts.push({ x: p.x, y: p.y, est: m, sd, lim: Math.max(3, 2 * sd), flag: fl.every(Boolean) ? 'floor' : '' });
-  }
-  return { points: pts, floorDb: Math.max(...prev.map(h => h.floorDb)), n: prev.length };
-}
+function baselineOf(r) { return VF.baseline(r, comparable(r).filter(h => sameSetup(h, r))); }
+const sgn = (v, dp) => (v > 0.049 ? '+' : v < -0.049 ? '−' : '') + Math.abs(v).toFixed(dp === undefined ? 1 : dp);
 
 function tile(k, v, cls) { return `<div class="tile ${cls || ''}"><div class="k">${k}</div><div class="v">${v}</div></div>`; }
 function rateTile(k, a, b, warnAt, badAt) {
@@ -265,7 +255,7 @@ function rateTile(k, a, b, warnAt, badAt) {
 }
 function eyeCard(r, idx) {
   const q = r.reliability;
-  const scr = stratOf(r) === 'screen', hist = scr ? [] : comparable(r), base = scr ? null : baselineOf(r), rm = regionMeans(r);
+  const scr = stratOf(r) === 'screen', hist = scr ? [] : comparable(r), base = scr ? null : baselineOf(r), cs = VF.changeStats(r, base), rm = regionMeans(r);
   const grid = r.points.filter(p => !p.extra), cats = k => grid.filter(p => p.cat === k).length, f1 = v => v === null ? '–' : v.toFixed(1);
   const v = r.xr && r.xr.views && r.xr.views[r.eye];
   return `<div class="card eye" data-idx="${idx}"><div class="tag">${esc(LABEL)}</div>
@@ -274,12 +264,14 @@ function eyeCard(r, idx) {
   <div class="tiles">
     ${scr ? tile('Seen', `${cats('seen')} <small>of ${grid.length}</small>`) : tile('Mean sensitivity', `${r.meanSensitivity.toFixed(1)} <small>dB</small>`)}
     ${scr ? tile('Reduced / not seen', `${cats('relative')} <small>/</small> ${cats('absolute')}`) : tile('Points at floor', `${r.nFloor} <small>of ${grid.length}</small>`)}
+    ${cs ? tile('Change vs your baseline', `${sgn(cs.mean)} <small>dB mean · ${base.n} tests</small>`) + tile('General shift', `${sgn(cs.shift)} <small>dB</small>`) + tile('Points locally worse', `${cs.worse} <small>of ${cs.n} · ${cs.better} better</small>`, cs.worse >= 8 ? 'bad' : cs.worse >= 5 ? 'warn' : '') : ''}
     ${r.bsMap ? tile('Blind spot area', `${r.bsMap.areaDeg2} <small>deg² · centre ${r.bsMap.cx}°, ${r.bsMap.cy}°</small>`) : ''}
     ${tile('Duration', `${(r.durationMs / 60000).toFixed(1)} <small>min</small>`)}
     ${r.blindSpot.state === 'found' ? rateTile('Fixation losses', q.fixationLosses, q.fixationTrials, 0.2, 0.33) : tile('Fixation losses', '<small>monitoring off</small>', 'warn')}
     ${rateTile('False positives', q.falsePos, q.falsePosTrials, 0.15, 0.25)}
     ${rateTile('False negatives', q.falseNeg, q.falseNegTrials, 0.2, 0.33)}
   </div>
+  ${cs ? `<p class="fine">Change figures are against your own earlier tests, not an age-matched normal database: they are not the clinic's MD or PSD. General shift is the part of the change shared by the whole field (brightness, fogging, a tired day); a point is locally worse when it dropped beyond that by more than twice its own test-retest SD.</p>` : ''}
   ${scr ? '' : `<div class="regions"><span>Left half <b>${f1(rm.left)}</b></span><span>Right half <b>${f1(rm.right)}</b></span><span>Upper half <b>${f1(rm.upper)}</b></span><span>Lower half <b>${f1(rm.lower)}</b></span><span>dB</span></div>`}
   <div class="maps">
     <figure>${mapSvg(r, 'num')}<figcaption>${scr ? '● seen at the screening level · ◐ seen only at brightest · ■ not seen at brightest.' : `Sensitivity, nominal dB. Red &lt;${r.floorDb} = not seen at brightest. Orange = beside the blind spot, △ = blind spot found.${r.nExtra ? ' Small dots = edge points at 2° (green seen, red not seen).' : ''}${r.nRetested ? ' Grey dot = retested, mean of two shown.' : ''}`}</figcaption></figure>
@@ -288,7 +280,7 @@ function eyeCard(r, idx) {
   </div>
   ${r.notes.map(n => `<p class="note">${esc(n)}</p>`).join('')}
   <p class="fine">Mean counts floor points as ${r.floorDb} dB · ${r.presentations} presentations · ${r.nCeil} at ceiling${r.nRetested ? ' · ' + r.nRetested + ' retested' : ''}${r.nExtra ? ' · ' + r.nExtra + ' edge points' : ''}${q.maxHeadSpeed ? ' · peak head speed ' + q.maxHeadSpeed + '°/s' : ''} · ${q.untimely} untimely presses${q.medianRtMs ? ' · median reaction ' + q.medianRtMs + ' ms' : ''}${v ? ` · display field L ${v.left}° R ${v.right}° U ${v.up}° D ${v.down}°, ${v.pxPerDeg} px/deg, foveation ${r.xr.fixedFoveation === null ? 'not settable' : r.xr.fixedFoveation}${v.outside.length ? ', <b>' + v.outside.length + ' points outside display</b>' : ''}` : ''}</p>
-  <div class="actions noprint">Compare with <select class="cmp"><option value="">none</option>${base ? `<option value="baseline">my baseline · ${base.n} earlier tests</option>` : ''}${hist.map(b => `<option value="${esc(b.startedAt)}">${esc(fmtDate(b.startedAt))} · ${b.meanSensitivity} dB${sameSetup(b, r) ? '' : ' · different settings'}</option>`).join('')}</select>
+  <div class="actions noprint">Compare with <select class="cmp"><option value="">none</option>${base ? `<option value="baseline">my baseline · ${base.n} earlier tests</option><option value="baselocal">my baseline, general shift removed</option>` : ''}${hist.map(b => `<option value="${esc(b.startedAt)}">${esc(fmtDate(b.startedAt))} · ${b.meanSensitivity} dB${sameSetup(b, r) ? '' : ' · different settings'}</option>`).join('')}</select>
   <span class="sp"></span><button class="xjson">Export JSON</button><button class="xcsv">Export CSV</button></div></div>`;
 }
 
@@ -296,6 +288,7 @@ let current = [];
 function csvOf(r) {
   const rows = ['# ' + LABEL, '# ' + JSON.stringify({ eye: r.eye, pattern: r.pattern, startedAt: r.startedAt, settings: r.settings, floorDb: r.floorDb, reliability: r.reliability, blindSpot: r.blindSpot }),
                 'eye,x_deg,y_deg,nominal_dB,flag,presentations,posterior_sd,near_blind_spot,edge_point,first_estimate,retest_estimate,category'];
+  const cs = VF.changeStats(r, baselineOf(r)); if (cs) rows.splice(2, 0, '# vs_own_baseline ' + JSON.stringify({ meanChange: +cs.mean.toFixed(2), generalShift: +cs.shift.toFixed(2), localMean: +cs.localMean.toFixed(2), pointsLocallyWorse: cs.worse, pointsLocallyBetter: cs.better, n: cs.n }));
   for (const p of r.points) rows.push([r.eye, p.x, p.y, p.est, p.flag, p.n, p.sd, p.nearBlindSpot ? 1 : 0, p.extra ? 1 : 0, p.retest ? p.retest[0] : '', p.retest ? p.retest[1] : '', p.cat || ''].join(','));
   return rows.join('\n') + '\n';
 }
@@ -309,6 +302,7 @@ function showResults(list, scroll) {
     card.querySelector('.xcsv').onclick = () => download(`vf_${r.eye}_${stamp}.csv`, csvOf(r), 'text/csv');
     card.querySelector('.cmp').onchange = (ev) => {
       const fig = card.querySelector('.diff');
+      if (ev.target.value === 'baselocal') { const bl = baselineOf(r), c = VF.changeStats(r, bl); fig.innerHTML = mapSvg(r, 'diff', bl, c.shift) + `<figcaption>Local change from your baseline, dB, after removing a whole-field shift of ${sgn(c.shift)} dB. Coloured where it exceeds twice your own test-retest SD at that point (at least 3 dB); about 1 point in 20 does so by chance. Red = lower now, blue = higher.</figcaption>`; return; }
       if (ev.target.value === 'baseline') { const bl = baselineOf(r); fig.innerHTML = mapSvg(r, 'diff', bl) + `<figcaption>Change from your baseline (mean of ${bl.n} earlier tests), dB. Coloured where it exceeds twice your own test-retest SD at that point (at least 3 dB). Red = lower now, blue = higher.</figcaption>`; return; }
       const b = loadHist().find(h => h.eye === r.eye && h.startedAt === ev.target.value);
       fig.innerHTML = b ? mapSvg(r, 'diff', b) + `<figcaption>Change since ${esc(new Date(b.startedAt).toLocaleDateString())}, dB. Red = lower now, blue = higher (4 dB or more). * = one value is at floor, so the change is a bound.</figcaption>` : '';
@@ -318,7 +312,9 @@ function showResults(list, scroll) {
 }
 // Mean sensitivity over time, one line per eye.
 function trendSvg(h, metric, pattern) {
-  const real = h.filter(r => r.meanSensitivity !== null && r.pattern === pattern && stratOf(r) !== 'screen').map(r => Object.assign({}, r, { meanSensitivity: +(regionMeans(r)[metric] || 0).toFixed(2) })).sort((a, b) => a.startedAt < b.startedAt ? -1 : 1);
+  const rel = metric === 'dmean' || metric === 'dlocal';   // change against the baseline each test had when it was taken
+  const val = r => { if (!rel) return +(regionMeans(r)[metric] || 0).toFixed(2); const c = r.complete ? VF.changeStats(r, baselineOf(r)) : null; return c ? +(metric === 'dmean' ? c.mean : c.localMean).toFixed(2) : null; };
+  const real = h.filter(r => r.meanSensitivity !== null && r.pattern === pattern && stratOf(r) !== 'screen').map(r => Object.assign({}, r, { meanSensitivity: val(r) })).filter(r => r.meanSensitivity !== null).sort((a, b) => a.startedAt < b.startedAt ? -1 : 1);
   if (real.length < 2) return '';
   const W = 1000, H = 150, L = 34, R = 12, T = 14, B = 24;
   const t0 = +new Date(real[0].startedAt), t1 = +new Date(real[real.length - 1].startedAt), span = Math.max(1, t1 - t0);
@@ -332,7 +328,7 @@ function trendSvg(h, metric, pattern) {
     for (const r of e) s += `<circle cx="${X(r).toFixed(1)}" cy="${Y(r.meanSensitivity).toFixed(1)}" r="4" fill="${r.simulated ? 'var(--panel)' : col}" stroke="${col}" stroke-width="2"><title>${esc(fmtDate(r.startedAt))} · ${eye} · ${r.meanSensitivity} dB${r.simulated ? ' · simulated' : ''}</title></circle>`;
   }
   s += `<text x="${L}" y="${H - 6}" font-size="11" style="fill:var(--dim)">${esc(new Date(t0).toLocaleDateString())}</text><text x="${W - R}" y="${H - 6}" font-size="11" text-anchor="end" style="fill:var(--dim)">${esc(new Date(t1).toLocaleDateString())}</text>`;
-  s += `<text x="${W / 2}" y="${H - 6}" font-size="11" text-anchor="middle" style="fill:var(--dim)">${metric === 'all' ? 'whole field' : metric + ' half'} mean, nominal dB · <tspan style="fill:var(--accent)">● right</tspan> <tspan style="fill:var(--up)">● left</tspan> · hollow = simulated</text></svg>`;
+  s += `<text x="${W / 2}" y="${H - 6}" font-size="11" text-anchor="middle" style="fill:var(--dim)">${rel ? (metric === 'dmean' ? 'mean change' : 'local change, general shift removed') + ' vs earlier tests, dB' : (metric === 'all' ? 'whole field' : metric + ' half') + ' mean, nominal dB'} · <tspan style="fill:var(--accent)">● right</tspan> <tspan style="fill:var(--up)">● left</tspan> · hollow = simulated</text></svg>`;
   return s;
 }
 // Per-point linear trend across stored tests of one eye. dB/year when the tests span a month or more, otherwise dB per test.
