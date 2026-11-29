@@ -51,6 +51,8 @@
   }
   const D2R = Math.PI / 180;
   function dirOf(x, y) { const e = Math.hypot(x, y) * D2R, th = Math.atan2(y, x); return [Math.sin(e) * Math.cos(th), Math.sin(e) * Math.sin(th), -Math.cos(e)]; }
+  function eyePos(v) { const p = v.transform.position; if (p) return [p.x, p.y, p.z]; const m = v.transform.inverse.matrix; return [0, 1, 2].map(i => -(m[4 * i] * m[12] + m[4 * i + 1] * m[13] + m[4 * i + 2] * m[14])); }
+  function ipdOf(views) { if (!views || views.length !== 2) return null; const a = eyePos(views[0]), b = eyePos(views[1]); return 1000 * Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }   // mm between the view origins
   function rot3(m) { return new Float32Array([m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]]); }
   function wrapText(ctx, text, maxW) {
     const out = [];
@@ -214,14 +216,17 @@
           if (sess.maxFrameRate && lastT && dts.length < 30000) dts.push(t - lastT);
           lastT = t; lastPerf = performance.now(); frameNo++;
           if ((holdT !== null && t - holdT > HOLD_EXIT) || (sqT !== null && t - sqT > HOLD_EXIT)) { info.exitedEarly = true; xr.end(); return; }
-          const pose = frame.getViewerPose(space);
+          const pose = frame.getViewerPose(space); let roll = null, pitch = null;
           if (world) {   // head angular speed, deg/s, from the change in orientation since the last frame
             const hp = frame.getViewerPose(world), q = hp && hp.transform && hp.transform.orientation;
             if (q) {
+              roll = Math.asin(Math.max(-1, Math.min(1, 2 * (q.x * q.y + q.w * q.z)))) / D2R;   // right ear up = positive
+              pitch = Math.asin(Math.max(-1, Math.min(1, 2 * (q.w * q.x - q.y * q.z)))) / D2R;   // looking up = positive
               if (prevQ && t > prevT) { const d = Math.min(1, Math.abs(q.x * prevQ.x + q.y * prevQ.y + q.z * prevQ.z + q.w * prevQ.w)); sess.setHeadSpeed(2 * Math.acos(d) / D2R / ((t - prevT) / 1000)); }
               prevQ = { x: q.x, y: q.y, z: q.z, w: q.w }; prevT = t;
             }
           }
+          if (sess.setPose && pose) sess.setPose(roll, pitch, ipdOf(pose.views));
           const out = sess.frame(t);
           VFXR.lastOut = out;
           if (out.done) { xr.end(); return; }

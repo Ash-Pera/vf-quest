@@ -14,10 +14,10 @@
   const DEFAULTS = {
     pattern: '30-2', size: 'III', fast: false, peak: 100,
     stimMs: 200, respMin: 180, respMax: 1500, gapMin: 300, gapMax: 900,
-    zSigma: 1, zFp: 0.03, zFn: 0.03,
-    sdStop: 1.5, maxN: 8, fastSdStop: 2.5, fastMaxN: 5,
-    priorW: 0.6, seedSd: 5, nbrSd: 3.5,
-    rateFL: 0.05, rateFP: 0.04, rateFN: 0.04, rateBS: 0.35,
+    zSigma: 'henson', zSigmaMin: 1, zSigmaCap: 6, zFp: 0.03, zFn: 0.03,   // likelihood SD: 'henson' (level-dependent) or a fixed dB value
+    sdStop: 2.3, maxN: 8, fastSdStop: 3, fastMaxN: 5,
+    priorW: 0.6, estPriorW: 0.4, seedSd: 5, nbrSd: 3.5,   // estPriorW: Gaussian weight in the prior of the reported estimate (less neighbour smoothing)
+    rateFL: 0.05, rateFP: 0.08, rateFN: 0.04, rateBS: 0.35,
     fnOffset: 9, fnMinEst: 25,
     fixBinocular: false, fixLarge: false, practice: true,
     screen: false,                 // suprathreshold screening instead of ZEST
@@ -83,35 +83,41 @@
   function hill(x, y) { return 33 - 0.3 * Math.hypot(x, y); }
 
   // ---- ZEST ----
+  // Likelihood SD per candidate threshold: a number (fixed), or 'henson' (Henson 2000, as the simulator, clamped to [zSigmaMin, zSigmaCap]).
+  function likSd(o) { const a = []; for (let t = 0; t <= DB_MAX; t++) a.push(typeof o.zSigma === 'number' ? o.zSigma : Math.max(o.zSigmaMin || 1, hensonSd(t, o.zSigmaCap || 6))); return a; }
   class Zest {
     constructor(mu, sd, o) {
       this.o = o; this.n = 0; this.missLo = 0; this.hitHi = 0; this.done = false; this.flag = '';
-      const p = this.p = new Float64Array(DB_MAX + 1);
-      let g = 0;
-      for (let t = 0; t <= DB_MAX; t++) { p[t] = Math.exp(-0.5 * ((t - mu) / sd) ** 2); g += p[t]; }
-      for (let t = 0; t <= DB_MAX; t++) p[t] = o.priorW * p[t] / g + (1 - o.priorW) / (DB_MAX + 1);
-      this._stats();
+      const mk = w => { const p = new Float64Array(DB_MAX + 1); let g = 0;
+        for (let t = 0; t <= DB_MAX; t++) { p[t] = Math.exp(-0.5 * ((t - mu) / sd) ** 2); g += p[t]; }
+        for (let t = 0; t <= DB_MAX; t++) p[t] = w * p[t] / g + (1 - w) / (DB_MAX + 1);
+        return p; };
+      this.p = mk(o.priorW);   // places stimuli and decides stopping
+      this.q = o.estPriorW === undefined || o.estPriorW === null ? null : mk(Math.min(o.priorW, o.estPriorW));   // weaker prior for the reported estimate: less pull toward neighbours
+      Object.assign(this, Zest.stats(this.p));
     }
-    _stats() {
+    static stats(p) {
       let s = 0, m = 0, v = 0;
-      for (let t = 0; t <= DB_MAX; t++) s += this.p[t];
-      for (let t = 0; t <= DB_MAX; t++) { this.p[t] /= s; m += t * this.p[t]; }
-      for (let t = 0; t <= DB_MAX; t++) v += (t - m) ** 2 * this.p[t];
-      this.mean = m; this.sd = Math.sqrt(v);
+      for (let t = 0; t <= DB_MAX; t++) s += p[t];
+      for (let t = 0; t <= DB_MAX; t++) { p[t] /= s; m += t * p[t]; }
+      for (let t = 0; t <= DB_MAX; t++) v += (t - m) ** 2 * p[t];
+      return { mean: m, sd: Math.sqrt(v) };
     }
     next() { return Math.min(this.o.hi, Math.max(this.o.lo, Math.round(this.mean))); }
     update(s, seen) {
       const o = this.o;
+      const sg = o.sig || (o.sig = likSd(o));
       for (let t = 0; t <= DB_MAX; t++) {
-        const ps = o.zFp + (1 - o.zFp - o.zFn) * Phi((t - s) / o.zSigma);
-        this.p[t] *= seen ? ps : 1 - ps;
+        const ps = o.zFp + (1 - o.zFp - o.zFn) * Phi((t - s) / sg[t]);
+        this.p[t] *= seen ? ps : 1 - ps; if (this.q) this.q[t] *= seen ? ps : 1 - ps;
       }
-      this._stats(); this.n++;
+      Object.assign(this, Zest.stats(this.p)); this.n++;
       if (!seen && s <= o.lo) this.missLo++;
       if (seen && s >= o.hi) this.hitHi++;
       if (this.missLo >= 2) { this.done = true; this.flag = 'floor'; }
       else if (this.hitHi >= 2) { this.done = true; this.flag = 'ceil'; }
       else if (this.sd < o.sdStop || this.n >= o.maxN) this.done = true;
+      if (this.done && this.q) Object.assign(this, Zest.stats(this.q));
       if (this.done && !this.flag && this.mean < o.lo) this.flag = 'floor';   // estimate below what the display can show
     }
   }
@@ -142,7 +148,7 @@
       this.sizeDeg = GOLDMANN[o.size];
       this.bright = brightestDb(o.peak);
       this.lo = floorDb(o.peak);
-      this.zo = { lo: this.lo, hi: DB_MAX, zSigma: o.zSigma, zFp: o.zFp, zFn: o.zFn, priorW: o.priorW,
+      this.zo = { lo: this.lo, hi: DB_MAX, zSigma: o.zSigma, zSigmaMin: o.zSigmaMin, zSigmaCap: o.zSigmaCap, estPriorW: o.estPriorW, zFp: o.zFp, zFn: o.zFn, priorW: o.priorW,
                   sdStop: o.fast ? o.fastSdStop : o.sdStop, maxN: o.fast ? o.fastMaxN : o.maxN };
       this.practice = !!o.practiceRun;
       this.sp = SPACING[o.pattern]; this.nbr = this.sp + 0.01;
@@ -166,13 +172,13 @@
       }
       // blind-spot candidates, nominal first, then by distance
       const c = [];
-      for (const dx of [0, -2, 2]) for (const dy of [0, -2, 2]) c.push({ x: bs.x + dx, y: bs.y + dy, miss: 0, rejected: false });
+      for (const dx of [0, -2, 2]) for (const dy of [0, -2, 2]) c.push({ x: bs.x + dx, y: bs.y + dy, miss: 0, seen: 0, rejected: false });
       c.sort((a, b) => Math.hypot(a.x - bs.x, a.y - bs.y) - Math.hypot(b.x - bs.x, b.y - bs.y));
       this.bs = { state: this.practice ? 'off' : 'search', cand: c, x: null, y: null, remaps: 0 };
       this.state = 'idle'; this.trial = null; this.shown = null; this.trialId = 0;
       this.tNext = 0; this.activeMs = 0; this.tLast = null; this.lastPoint = null;
-      this.c = { fl: 0, flPos: 0, fp: 0, fpPos: 0, fn: 0, fnPos: 0, untimely: 0, headVoid: 0, trials: 0, zest: 0, practiceSeen: 0, practiceN: 0 };
-      this.rts = []; this.log = []; this.startedAt = null;
+      this.c = { fl: 0, flPos: 0, fp: 0, fpPos: 0, fn: 0, fnPos: 0, untimely: 0, early: 0, unprompted: 0, headVoid: 0, trials: 0, zest: 0, practiceSeen: 0, practiceN: 0 };
+      this.rts = []; this.log = []; this.startedAt = null; this.ps = { n: 0, r: 0, r2: 0, p: 0, p2: 0, ipd: 0, ni: 0 };
     }
     get done() { return this.state === 'done'; }
     _gap() { return this.o.gapMin + this.rng() * (this.o.gapMax - this.o.gapMin); }
@@ -197,14 +203,14 @@
       if (!open.length) return null;
       let el = open.filter(p => p.eligible);
       if (!el.length) { open.forEach(p => p.eligible = true); el = open; }
-      const r = this.rng(), o = this.o;
-      if (this.bs.state === 'search' && r < o.rateBS) {
+      const r = this.rng(), o = this.o, u = (r - o.rateFP) / (1 - o.rateFP);
+      if (r < o.rateFP) return { type: 'fp' };   // blank trials from the start, not pre-empted by the blind-spot search
+      if (this.bs.state === 'search' && u < o.rateBS) {
         const c = this.bs.cand.find(k => !k.rejected);
         if (c) return { type: 'bs', cand: c, x: c.x, y: c.y, db: this.bright };
       }
-      if (this.bs.state === 'found' && r < o.rateFL) return { type: 'fl', x: this.bs.x, y: this.bs.y, db: this.bright };
-      if (r >= o.rateFL && r < o.rateFL + o.rateFP) return { type: 'fp' };
-      if (r >= o.rateFL + o.rateFP && r < o.rateFL + o.rateFP + o.rateFN) {
+      if (this.bs.state === 'found' && u < o.rateFL) return { type: 'fl', x: this.bs.x, y: this.bs.y, db: this.bright };
+      if (u >= o.rateFL && u < o.rateFL + o.rateFN) {
         const f = o.screen ? [] : this.points.filter(p => p.done && p.est >= o.fnMinEst);
         if (f.length) { const p = f[Math.floor(this.rng() * f.length)]; return { type: 'fn', x: p.x, y: p.y, db: Math.max(this.lo, Math.round(p.est) - o.fnOffset) }; }
       }
@@ -214,15 +220,22 @@
       this.lastPoint = p;
       return { type: 'zest', point: p, x: p.x, y: p.y, db: p.z.next() };
     }
+    // Blind-spot grid points, or within 4.5 deg of the nominal or located blind spot.
+    _nearBS(p) {
+      if (p.nearBlindSpot) return true; if (this.sp !== 6) return false;
+      const b = blindSpotNominal(this.o.eye), d = (x, y) => Math.hypot(p.x - x, (p.y - y) * 0.75);
+      return d(b.x, b.y) < 4.5 || (this.bs.x !== null && d(this.bs.x, this.bs.y) < 4.5);
+    }
     // Re-measure points that disagree with their neighbours or ended with a wide posterior.
     _startRetests() {
       const o = this.o; if (!o.retest || o.screen) return;
       const cl = e => Math.max(this.lo, e), R = this.sp * 1.42 + 0.01, cand = [];
       for (const p of this.points) {
-        const nb = this.points.filter(q => q !== p && Math.hypot(q.x - p.x, q.y - p.y) <= R);
+        if (this._nearBS(p)) continue;   // the physiological blind spot is not an outlier
+        const nb = this.points.filter(q => q !== p && !this._nearBS(q) && Math.hypot(q.x - p.x, q.y - p.y) <= R);
         if (nb.length < 3) continue;
         const med = median(nb.map(q => cl(q.est))), dev = Math.abs(cl(p.est) - med);
-        if (dev > o.retestDelta || (p.flag === '' && p.sd > 3)) cand.push({ dev, p, med });
+        if (dev > o.retestDelta || (p.flag === '' && p.sd > this.zo.sdStop + 1)) cand.push({ dev, p, med });
       }
       cand.sort((a, b) => b.dev - a.dev);
       for (const { p, med } of cand.slice(0, o.maxRetest)) {
@@ -238,7 +251,7 @@
         const p = g[i], q = g[j], dx = Math.abs(p.x - q.x), dy = Math.abs(p.y - q.y);
         if (!((dx === 6 && dy === 0) || (dx === 0 && dy === 6))) continue;
         const d = Math.abs(cl(p.est) - cl(q.est));
-        if ((p.nearBlindSpot && p.flag === 'floor') || (q.nearBlindSpot && q.flag === 'floor')) continue;   // physiological blind spot margin
+        if (this._nearBS(p) || this._nearBS(q) || this._nearBS({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 })) continue;   // blind-spot edges use no budget
         const oneFloor = (p.flag === 'floor') !== (q.flag === 'floor') && Math.max(p.est, q.est) >= this.lo + 4;
         if (d >= o.edgeDelta || oneFloor) pairs.push({ d: oneFloor ? d + 20 : d, p, q });
       }
@@ -284,7 +297,7 @@
           c.flPos++;
           if (++this.flRun >= 2 && this.bs.remaps < 2) {   // two losses in a row: the located position may be wrong, find it again
             this.bs.remaps++; this.flRun = 0; this.bs.state = 'search'; this.bs.x = this.bs.y = null;
-            this.bs.cand.forEach(k => { k.miss = 0; k.rejected = false; });
+            this.bs.cand.forEach(k => { k.miss = 0; k.seen = 0; k.rejected = false; });
           }
         }
       }
@@ -292,7 +305,7 @@
       else if (tr.type === 'practice') { c.practiceN++; if (seen) c.practiceSeen++; }
       else if (tr.type === 'bs') {
         const k = tr.cand;
-        if (seen) { k.rejected = true; if (this.bs.cand.every(q => q.rejected)) this.bs.state = 'notfound'; }
+        if (seen) { if (++k.seen >= 2) { k.rejected = true; if (this.bs.cand.every(q => q.rejected)) this.bs.state = 'notfound'; } }   // two seen to reject: one false positive does not move it
         else if (++k.miss >= 2) { this.bs.state = 'found'; this.bs.x = k.x; this.bs.y = k.y; }
       }
       this.log.push({ t: Math.round(this.activeMs), type: tr.type, x: tr.x === undefined ? null : tr.x, y: tr.y === undefined ? null : tr.y,
@@ -316,13 +329,19 @@
     press(t) {
       if (this.state === 'trial') {
         const dt = t - this.trial.t0;
-        if (dt < this.o.respMin) { this.c.untimely++; this.trial = null; this.state = 'gap'; this.tNext = t + this._gap(); }  // anticipation: void the trial
+        if (dt < this.o.respMin) { this.c.untimely++; this.c.early++; this._logPress('early', t); this.trial = null; this.state = 'gap'; this.tNext = t + this._gap(); }  // anticipation: void the trial
         else if (dt <= this.trial.window) this._resolve(true, t);
-        else { this.c.untimely++; }
-      } else if (this.state === 'gap') { this.c.untimely++; this.tNext = Math.max(this.tNext, t + 400); }
+        else { this.c.untimely++; this.c.unprompted++; this._logPress('unprompted', t); }
+      } else if (this.state === 'gap') { this.c.untimely++; this.c.unprompted++; this._logPress('unprompted', t); this.tNext = Math.max(this.tNext, t + 400); }   // press with no stimulus
     }
+    _logPress(type, t) { this.log.push({ t: Math.round(this.activeMs), type, x: null, y: null, db: null, seen: true, rt: null }); }
     pause() { if (this.state === 'done' || this.state === 'paused') return; this.trial = null; this.shown = null; this.state = 'paused'; }
     resume(t) { if (this.state !== 'paused') return; this.state = 'gap'; this.tLast = t; this.tNext = t + 1000; }
+    pose(roll, pitch, ipdMm) {   // head roll and pitch (deg) and IPD (mm), sampled while testing
+      if (this.state !== 'trial' && this.state !== 'gap') return; const s = this.ps;
+      if (roll !== null && roll !== undefined) { s.n++; s.r += roll; s.r2 += roll * roll; s.p += pitch; s.p2 += pitch * pitch; }
+      if (ipdMm) { s.ni++; s.ipd += ipdMm; }
+    }
     get progress() { return this.practice ? 1 - this.queue.length / this.practiceLen : this.points.filter(p => p.done).length / this.points.length; }
 
     results() {
@@ -334,7 +353,7 @@
         if (p.cat) q.cat = p.cat;
         return q;
       });
-      const gridPts = pts.filter(p => !p.extra), fin = gridPts.filter(p => p.est !== null);
+      const gridPts = pts.filter(p => !p.extra), fin = gridPts.filter(p => p.est !== null), finNB = fin.filter(p => !p.nearBlindSpot);
       const notes = [];
       if (this.bs.state !== 'found') notes.push('Blind spot not located: fixation monitoring was off for this eye.');
       const sgn = o.eye === 'R' ? 1 : -1;
@@ -344,22 +363,30 @@
       if (fin.length < gridPts.length) notes.push('Test incomplete: ' + fin.length + ' of ' + gridPts.length + ' points finished.');
       if (this.bs.remaps) notes.push('Blind spot was re-located ' + this.bs.remaps + ' time' + (this.bs.remaps > 1 ? 's' : '') + ' after consecutive fixation losses.');
       if (c.headVoid) notes.push(c.headVoid + ' presentation' + (c.headVoid > 1 ? 's were' : ' was') + ' repeated because the head was moving.');
+      const bsOff = bsOffsetNote(o.eye, this.bs.state === 'found' ? this.bs : null, null); if (bsOff) notes.push(bsOff);
+      const top = topRowNote(fin, o.pattern, lo); if (top) notes.push(top);
       if (this.prior) notes.push('Started from the previous test (' + (o.priorSource || 'unknown date') + '): biased toward "no change".');
       let bsMap = null;
-      if (o.pattern === 'BS') { const f = fin.filter(p => p.flag === 'floor'); bsMap = { areaDeg2: f.length * 4, cx: f.length ? +(f.reduce((a, p) => a + p.x, 0) / f.length).toFixed(1) : null, cy: f.length ? +(f.reduce((a, p) => a + p.y, 0) / f.length).toFixed(1) : null }; }
+      if (o.pattern === 'BS') { const f = fin.filter(p => p.flag === 'floor'); bsMap = { areaDeg2: f.length * 4, cx: f.length ? +(f.reduce((a, p) => a + p.x, 0) / f.length).toFixed(1) : null, cy: f.length ? +(f.reduce((a, p) => a + p.y, 0) / f.length).toFixed(1) : null };
+        const n = bsOffsetNote(o.eye, null, bsMap); if (n) notes.push(n); }
+      const ps = this.ps, sd = (a, a2, n) => n > 1 ? +Math.sqrt(Math.max(0, (a2 - a * a / n) / (n - 1))).toFixed(1) : null;
+      const head = ps.n ? { rollDeg: +(ps.r / ps.n).toFixed(1), rollSd: sd(ps.r, ps.r2, ps.n), pitchDeg: +(ps.p / ps.n).toFixed(1), pitchSd: sd(ps.p, ps.p2, ps.n), frames: ps.n } : null;
+      const mins = this.activeMs / 60000;
       const settings = {}; for (const k of Object.keys(DEFAULTS)) settings[k] = o[k];
       return {
         label: 'home VR perimetry, uncalibrated, not a medical device', units: 'nominal dB, uncalibrated',
-        version: 1, eye: o.eye, pattern: o.pattern, practice: this.practice, startedAt: this.startedAt, durationMs: Math.round(this.activeMs),
+        version: 2, person: o.person || null, session: null, eye: o.eye, pattern: o.pattern, practice: this.practice, startedAt: this.startedAt, durationMs: Math.round(this.activeMs),
         settings, sizeDeg: this.sizeDeg, floorDb: lo, brightestDb: +this.bright.toFixed(2), complete: fin.length === gridPts.length,
         strategy: o.screen ? 'screen' : o.fast ? 'fast' : 'standard', priorSource: this.prior ? (o.priorSource || null) : null, bsMap,
         nRetested: pts.filter(p => p.retest).length, nExtra: pts.filter(p => p.extra).length,
         points: pts,
-        meanSensitivity: fin.length ? +(fin.reduce((a, p) => a + Math.max(lo, p.est), 0) / fin.length).toFixed(2) : null,
-        nFloor: fin.filter(p => p.flag === 'floor').length, nCeil: fin.filter(p => p.flag === 'ceil').length,
+        meanSensitivity: finNB.length ? +(finNB.reduce((a, p) => a + Math.max(lo, p.est), 0) / finNB.length).toFixed(2) : null,
+        nFloor: finNB.filter(p => p.flag === 'floor').length, nCeil: finNB.filter(p => p.flag === 'ceil').length, nBlindSpotExcluded: fin.length - finNB.length,
+        scale: scaleInfo(o.peak, o.gamma), head, ipdMm: ps.ni ? +(ps.ipd / ps.ni).toFixed(1) : null,
         presentations: c.trials, zestPresentations: c.zest,
         reliability: { fixationLosses: c.flPos, fixationTrials: c.fl, falsePos: c.fpPos, falsePosTrials: c.fp,
-                       falseNeg: c.fnPos, falseNegTrials: c.fn, untimely: c.untimely, headVoided: c.headVoid, maxHeadSpeed: Math.round(this.maxHeadSpeed),
+                       falsePosUpper95: c.fp ? +cpUpper(c.fpPos, c.fp).toFixed(3) : null,
+                       falseNeg: c.fnPos, falseNegTrials: c.fn, untimely: c.untimely, early: c.early, unprompted: c.unprompted, unpromptedPerMin: mins > 0 ? +(c.unprompted / mins).toFixed(2) : null, headVoided: c.headVoid, maxHeadSpeed: Math.round(this.maxHeadSpeed),
                        medianRtMs: this.rts.length ? Math.round(this.rts.slice().sort((a, b) => a - b)[this.rts.length >> 1]) : null },
         blindSpot: { state: this.bs.state, x: this.bs.x, y: this.bs.y, remaps: this.bs.remaps },
         practiceSeen: c.practiceSeen, practiceN: c.practiceN,
@@ -402,10 +429,11 @@
           test(eye, true);
           this.stages.push({ type: 'msg', text: null, practiceSummary: true, sayKey: 'practice_done', say: SPEECH.practice_done });
         }
-        msg(EYE_NAME[eye] + ' eye test. About ' + (s.screen ? 3 : s.fast ? 7 : 10) + ' minutes.\nThe flashes appear to your ' + EYE_NAME[eye] + ' eye only.\nKeep looking at the orange dot.\n\nPress trigger to start.', 'test_' + eye);
+        msg(EYE_NAME[eye] + ' eye test. About ' + (s.screen ? 3 : s.fast ? 9 : 12) + ' minutes.\nThe flashes appear to your ' + EYE_NAME[eye] + ' eye only.\nKeep looking at the orange dot.\n\nPress trigger to start.', 'test_' + eye);
         test(eye, false);
       });
       msg('Finished. Take the headset off.\n\nPress trigger to exit.', 'finished');
+      this.id = s.sessionId || new Date().toISOString();
       this.i = 0; this.t0 = null; this.userPaused = false; this.hidden = false; this.done = false;
     }
     get stage() { return this.stages[this.i]; }
@@ -438,8 +466,15 @@
     }
     squeeze(t) { if (this.done || this.stage.type !== 'test') return; this.userPaused = !this.userPaused; this._applyPause(t); }
     setHeadSpeed(v) { const st = this.stage; if (st && st.type === 'test') st.test.headSpeed = v; }
+    setPose(roll, pitch, ipdMm) { const st = this.stage; if (st && st.type === 'test' && !this.userPaused && !this.hidden) st.test.pose(roll, pitch, ipdMm); }
     setVisible(v, t) { this.hidden = !v; if (!v) this.userPaused = true; if (!this.done) this._applyPause(t); }  // stays paused until grip
-    results() { return this.stages.filter(s => s.type === 'test' && !s.test.practice && s.test.startedAt).map(s => s.test.results()); }
+    results() {   // each eye carries the session: id, eye order, its position in it, and the practice result
+      const pr = this.stages.find(s => s.type === 'test' && s.test.practice && s.test.startedAt), t = pr && pr.test;
+      const practice = t ? { eye: t.o.eye, seen: t.c.practiceSeen, n: t.c.practiceN, falsePos: t.c.fpPos, falsePosTrials: t.c.fp, unprompted: t.c.unprompted, complete: !t.queue.length, trialLog: compactTrials(t.log) } : null;
+      return this.stages.filter(s => s.type === 'test' && !s.test.practice && s.test.startedAt).map(s => {
+        const r = s.test.results(); r.session = { id: this.id, order: this.eyes.slice(), position: this.eyes.indexOf(r.eye) + 1, orderChoice: this.s.orderChoice || null, practice }; return r;
+      });
+    }
   }
 
   // ---- display check: a disc alternating between two levels on successive frames has their mean luminance, whatever the
@@ -465,6 +500,42 @@
       const p = this.picks, complete = p.length === CAL_PAGES.length, agree = complete && p.every(g => g === p[0]);
       return { picks: p, complete, agree, gamma: agree ? p[0] : null, levels: CAL_FRACS, method: 'frame-alternation' };
     }
+  }
+
+  // ---- quality notes, scale, statistics ----
+  // Blind spot found 2 deg or more from nominal vertically (the candidate lattice step), or a blind-spot map centre over 2 deg off.
+  function bsOffsetNote(eye, bs, map) {
+    const ny = blindSpotNominal(eye).y, dy = bs ? bs.y - ny : map && map.cy !== null ? map.cy - ny : 0;
+    if (bs ? Math.abs(dy) < 2 : Math.abs(dy) <= 2) return null;
+    return 'Blind spot ' + (bs ? 'found ' : 'map centre ') + Math.abs(dy).toFixed(1) + '° ' + (dy > 0 ? 'above' : 'below') + ' the expected position: possibly the headset sits tilted on the face, or fixation is off. Refit the headset and compare with the other eye' + (bs ? ', or run a blind-spot map.' : '.');
+  }
+  // 30-2 top row (27 deg) uniformly below the row under it, beyond what the bottom row shows: lid, brow or lens edge.
+  function topRowNote(fin, pattern, lo) {
+    if (pattern !== '30-2') return null;
+    const row = y => fin.filter(p => p.y === y && !p.extra).map(p => Math.max(lo, p.est)), m = a => a.reduce((x, y) => x + y, 0) / a.length;
+    const t = row(27), u = row(21), b = row(-27), l = row(-21);
+    if (t.length < 4 || u.length < 6) return null;
+    const drop = m(u) - m(t), dropB = b.length === 4 && l.length === 6 ? m(l) - m(b) : 0;
+    if (drop < 5 || drop - dropB < 3 || !t.every(v => v < m(u) - 2)) return null;
+    return 'Top row (27°) uniformly ' + drop.toFixed(1) + ' dB below the row under it: possibly the upper lid, brow or lens edge rather than the field. Lift the lid or refit the headset and repeat.';
+  }
+  // Display steps (8-bit codes) that a level sits above the background: the top of the scale is only a step or two.
+  function scaleInfo(peak, gamma) {
+    const bg = Math.round(encode(BG_CD / peak, gamma) * 255), bl = decode(bg / 255, gamma), st = db => +(encode(bl + dbToDeltaCd(db) / peak, gamma) * 255 - bg).toFixed(2);   // as xr.js
+    return { assumedPeak: peak, gamma, floorDb: floorDb(peak), stepsAt40: st(40), stepsAt36: st(36), stepsAt30: st(30) };
+  }
+  // Upper limit of the two-sided 95% Clopper-Pearson interval for x of n.
+  function cpUpper(x, n, alpha) {
+    if (!n) return 1; if (x >= n) return 1; const a = (alpha || 0.05) / 2;
+    const cdf = p => { let s = 0, t = Math.pow(1 - p, n); for (let k = 0; k <= x; k++) { s += t; t *= (n - k) / (k + 1) * p / (1 - p); } return s; };
+    let lo = x / n, hi = 1; for (let i = 0; i < 50; i++) { const m = (lo + hi) / 2; if (cdf(m) > a) lo = m; else hi = m; } return hi;
+  }
+  // Compact trial log for storage: [t (0.1 s), type, x, y, dB, seen (1/0, -1 = discarded), RT ms]. Catch types: fp fl fn bs; real: z.
+  const TCODE = { zest: 'z', practice: 'pr', unprompted: 'u', early: 'e' };
+  const TLOG_COLS = ['t_ds', 'type', 'x', 'y', 'db', 'seen', 'rt_ms'];
+  function compactTrials(log) {
+    if (!Array.isArray(log)) return null;
+    return { cols: TLOG_COLS, rows: log.map(e => [Math.round(e.t / 100), TCODE[e.type] || e.type, e.x, e.y, e.db === null ? null : Math.round(e.db * 10) / 10, e.void ? -1 : e.seen ? 1 : 0, e.rt]) };
   }
 
   // ---- change against a personal baseline ----
@@ -529,6 +600,6 @@
   }
   function inBlindSpot(x, y, eye, ax, ay) { const b = blindSpotNominal(eye); return ((x - b.x) / (ax || 2.75)) ** 2 + ((y - b.y) / (ay || 3.75)) ** 2 <= 1; }
 
-  return { DEFAULTS, BG_CD, DB_MAX, GOLDMANN, SPACING, SPEECH, grid, isSeed, Screen, Calibration, encode, decode, blindSpotNominal, hill, Zest, EyeTest, Session, mulberry32, Phi,
+  return { DEFAULTS, BG_CD, cpUpper, compactTrials, topRowNote, bsOffsetNote, scaleInfo, likSd, DB_MAX, GOLDMANN, SPACING, SPEECH, grid, isSeed, Screen, Calibration, encode, decode, blindSpotNominal, hill, Zest, EyeTest, Session, mulberry32, Phi,
            dbToDeltaCd, deltaCdToDb, brightestDb, floorDb, srgbEncode, srgbDecode, hensonSd, baseline, changeStats, makeObserver, runVirtual, inBlindSpot };
 });

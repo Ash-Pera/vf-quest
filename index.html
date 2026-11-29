@@ -91,9 +91,12 @@
 <h2>New test</h2>
 <div class="card">
   <div class="grid">
+    <div class="field"><span>Person</span><select id="person"></select> <button id="newPerson">New…</button>
+      <div class="hint">Tests are compared only with the same person's tests.</div></div>
     <div class="field"><span>Eyes</span><div class="seg" data-name="eyes">
-      <label><input type="radio" name="eyes" value="R,L" checked><span>R → L</span></label><label><input type="radio" name="eyes" value="L,R"><span>L → R</span></label>
-      <label><input type="radio" name="eyes" value="R"><span>R only</span></label><label><input type="radio" name="eyes" value="L"><span>L only</span></label></div></div>
+      <label><input type="radio" name="eyes" value="auto" checked><span>Both, alternate</span></label><label><input type="radio" name="eyes" value="R,L"><span>R → L</span></label><label><input type="radio" name="eyes" value="L,R"><span>L → R</span></label>
+      <label><input type="radio" name="eyes" value="R"><span>R only</span></label><label><input type="radio" name="eyes" value="L"><span>L only</span></label></div>
+      <div class="hint" id="orderHint">The first eye benefits less from practice, so the first eye alternates between sessions.</div></div>
     <div class="field"><span>Pattern</span><div class="seg">
       <label><input type="radio" name="pattern" value="30-2" checked><span>30-2</span></label><label><input type="radio" name="pattern" value="24-2"><span>24-2</span></label><label><input type="radio" name="pattern" value="10-2"><span>10-2</span></label><label><input type="radio" name="pattern" value="BS"><span>Blind spot</span></label></div>
       <div class="hint">10-2: central 10° at 2° spacing. Blind spot: dense map around 15° temporal (screening is enough for its outline).</div></div>
@@ -102,7 +105,7 @@
       <div class="hint">III matches the clinic test. V reaches deeper into damaged areas.</div></div>
     <div class="field"><span>Strategy</span><div class="seg">
       <label><input type="radio" name="strategy" value="standard" checked><span>Standard</span></label><label><input type="radio" name="strategy" value="fast"><span>Fast</span></label><label><input type="radio" name="strategy" value="screen"><span>Screening</span></label></div>
-      <div class="hint">About 11, 8 or 2–4 minutes per eye. Screening only sorts points into seen, reduced and not seen.</div></div>
+      <div class="hint">About 12, 9 or 2–4 minutes per eye. Screening only sorts points into seen, reduced and not seen.</div></div>
     <div class="field"><span>Assumed peak luminance, cd/m²</span><input id="peak" type="number" min="50" max="1000" step="5" value="100">
       <div class="hint">Sets the dB scale. Keep it the same between tests.</div></div>
     <div class="field"><span>Display transfer function</span><select id="gamma"><option value="srgb">sRGB (default)</option><option value="1.8">gamma 1.8</option><option value="2">gamma 2.0</option><option value="2.4">gamma 2.4</option><option value="2.6">gamma 2.6</option></select>
@@ -128,7 +131,7 @@
 
 <section id="history" class="noprint">
 <h2>History <span style="text-transform:none;letter-spacing:0;font-weight:400">· stored in this browser only</span></h2>
-<div class="card"><div class="histctl">Trend of <select id="trendMetric"><option value="all">whole field</option><option value="left">left half</option><option value="right">right half</option><option value="upper">upper half</option><option value="lower">lower half</option><option value="dmean">mean change vs baseline</option><option value="dlocal">local change vs baseline</option></select> for pattern <select id="trendPattern"></select></div><div id="trend"></div><div id="slopes"></div><div id="hist"></div>
+<div class="card"><div class="histctl" id="histWho">Tests of <select id="histPerson"></select> <span id="storeUse"></span></div><div class="histctl" id="histTrend">Trend of <select id="trendMetric"><option value="all">whole field</option><option value="left">left half</option><option value="right">right half</option><option value="upper">upper half</option><option value="lower">lower half</option><option value="dmean">mean change vs baseline</option><option value="dlocal">local change vs baseline</option></select> for pattern <select id="trendPattern"></select></div><div id="trend"></div><div id="slopes"></div><div id="hist"></div>
 <div class="histbar"><button id="expAll">Export all (JSON)</button><span class="file"><button tabindex="-1">Import JSON</button><input id="imp" type="file" accept=".json" aria-label="Import JSON"></span></div></div>
 </section>
 </main>
@@ -138,37 +141,84 @@
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const KEY = 'vfq.history.v1', SKEY = 'vfq.settings.v1';
+const KEY = 'vfq.history.v1', SKEY = 'vfq.settings.v1', PKEY = 'vfq.people.v1';
+const STORE_CAP = 1500000;   // characters of history; above it the trial logs of the oldest tests are dropped
 const LABEL = 'home VR perimetry, uncalibrated, not a medical device';
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const radio = name => document.querySelector(`input[name=${name}]:checked`).value;
 const fmtDate = s => new Date(s).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 function loadHist() { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { return []; } }
-function saveHist(h) { try { localStorage.setItem(KEY, JSON.stringify(h)); return true; } catch (e) { $('err').textContent = 'Could not save history in this browser: ' + e.message + '. Export the results now.'; return false; } }
+// Keep the store under STORE_CAP by dropping trial logs, oldest test first; summaries, points and practice stay.
+function trimLogs(h, cap) {
+  let n = JSON.stringify(h).length; const old = h.filter(r => r.trialLog).sort((a, b) => a.startedAt < b.startedAt ? -1 : 1);
+  for (const r of old) { if (n <= cap) break; const k = JSON.stringify(r.trialLog).length; r.trialLog = null; r.trialLogDropped = true; n -= k; }
+  return n;
+}
+function saveHist(h) {
+  for (const cap of [STORE_CAP, STORE_CAP / 2, 0]) {
+    trimLogs(h, cap);
+    try { localStorage.setItem(KEY, JSON.stringify(h)); return true; } catch (e) { if (!cap) $('err').textContent = 'Could not save history in this browser: ' + e.message + '. Export the results now.'; }
+  }
+  return false;
+}
+const storable = r => Object.assign({}, r, { trials: undefined, trialLog: r.trialLog || VF.compactTrials(r.trials) });   // compact per-trial log
+const personOf = r => r.person || null;
+function people() {
+  let p = []; try { p = JSON.parse(localStorage.getItem(PKEY) || '[]'); } catch (e) { /* ignore */ }
+  for (const r of loadHist()) if (r.person && !p.includes(r.person)) p.push(r.person);
+  return p.sort((a, b) => a.localeCompare(b));
+}
+function addPerson(name) { const p = people(); if (!p.includes(name)) p.push(name); try { localStorage.setItem(PKEY, JSON.stringify(p)); } catch (e) { /* private mode */ } }
+function fillPeople(sel) {
+  const p = people(), el = $('person'), v = sel !== undefined ? sel : el.value;
+  el.innerHTML = '<option value="">choose…</option>' + p.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  if (p.includes(v)) el.value = v;
+}
+// First eye of this person's most recent session; legacy records (no session field) are grouped by start within 90 min.
+function lastFirstEye(person) {
+  if (!person) return null;
+  const h = loadHist().filter(r => personOf(r) === person && !r.simulated).sort((a, b) => a.startedAt < b.startedAt ? 1 : -1);
+  if (!h.length) return null;
+  if (h[0].session && h[0].session.order) return h[0].session.order[0];
+  const t0 = +new Date(h[0].startedAt), grp = h.filter(r => !r.session && t0 - new Date(r.startedAt) < 90 * 60e3);
+  return grp[grp.length - 1].eye;
+}
+function eyeOrder() {
+  const v = radio('eyes'); if (v !== 'auto') return { eyes: v.split(','), choice: 'manual' };
+  const last = lastFirstEye($('person').value || null);
+  return { eyes: last === 'R' ? ['L', 'R'] : last === 'L' ? ['R', 'L'] : ['R', 'L'], choice: 'auto', last };
+}
+function showOrder() {
+  const o = eyeOrder(), nm = e => e === 'R' ? 'right' : 'left';
+  $('orderHint').textContent = o.choice === 'auto' ? `Next: ${nm(o.eyes[0])} eye first` + (o.last ? ` (the last session started with the ${nm(o.last)} eye).` : ' (no earlier session).') + ' The first eye benefits less from practice, so it alternates.' : 'Fixed order. "Both, alternate" changes the first eye each session.';
+}
 function download(name, text, type) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
 }
 function settingsFromForm() {
   const g = $('gamma').value;
-  const s = { eyes: radio('eyes').split(','), pattern: radio('pattern'), size: radio('size'), fast: radio('strategy') === 'fast', screen: radio('strategy') === 'screen',
+  const eo = eyeOrder();
+  const s = { eyes: eo.eyes, orderChoice: eo.choice, person: $('person').value || null, sessionId: new Date().toISOString(), pattern: radio('pattern'), size: radio('size'), fast: radio('strategy') === 'fast', screen: radio('strategy') === 'screen',
               peak: +$('peak').value || 100, gamma: g === 'srgb' ? 'srgb' : +g };
   for (const k of TOGGLES) s[k] = $(k).checked;
   if (s.priorFromLast) {   // most recent real, complete threshold test with the same eye, pattern and size
     s.priorMaps = {}; s.priorSources = {};
     for (const eye of s.eyes) {
-      const b = loadHist().filter(r => r.eye === eye && r.pattern === s.pattern && r.settings.size === s.size && r.complete && !r.simulated && r.strategy !== 'screen').sort((a, c) => a.startedAt < c.startedAt ? 1 : -1)[0];
+      const b = loadHist().filter(r => r.eye === eye && personOf(r) === s.person && r.pattern === s.pattern && r.settings.size === s.size && r.complete && !r.simulated && r.strategy !== 'screen').sort((a, c) => a.startedAt < c.startedAt ? 1 : -1)[0];
       if (b) { s.priorMaps[eye] = b.points; s.priorSources[eye] = new Date(b.startedAt).toLocaleDateString(); }
     }
   }
   return s;
 }
 const TOGGLES = ['practice', 'fixBinocular', 'fixLarge', 'refineEdges', 'priorFromLast', 'audio'];
-function rememberSettings() { try { const s = { eyes: radio('eyes'), pattern: radio('pattern'), size: radio('size'), strategy: radio('strategy'), peak: $('peak').value, gamma: $('gamma').value }; for (const k of TOGGLES) s[k] = $(k).checked; localStorage.setItem(SKEY, JSON.stringify(s)); } catch (e) { /* private mode */ } }
+function rememberSettings() { try { const s = { v: 2, person: $('person').value, eyes: radio('eyes'), pattern: radio('pattern'), size: radio('size'), strategy: radio('strategy'), peak: $('peak').value, gamma: $('gamma').value }; for (const k of TOGGLES) s[k] = $(k).checked; localStorage.setItem(SKEY, JSON.stringify(s)); } catch (e) { /* private mode */ } }
 function restoreSettings() {
   try {
     const s = JSON.parse(localStorage.getItem(SKEY) || 'null'); if (!s) return;
+    if (!s.v && s.eyes === 'R,L') s.eyes = 'auto';   // the old fixed default becomes alternating
+    if (s.person) fillPeople(s.person);
     for (const k of ['eyes', 'pattern', 'size', 'strategy']) { const el = document.querySelector(`input[name=${k}][value="${s[k]}"]`); if (el) el.checked = true; }
     if (s.peak) $('peak').value = s.peak;
     if (s.gamma) $('gamma').value = s.gamma;
@@ -180,14 +230,19 @@ const shown = p => p.est === null ? '·' : p.flag === 'floor' ? '<' + p.floor : 
 const stratOf = r => r.strategy || (r.settings.fast ? 'fast' : 'standard');
 const gammaOf = r => r.settings.gamma || 'srgb';
 const cl = (r, e) => Math.max(r.floorDb, e);
+// Grid means and floor counts exclude the physiological blind-spot points (recomputed, so older records agree).
+const gridNB = r => r.points.filter(p => !p.extra && !p.nearBlindSpot && p.est !== null);
+const msOf = r => { const g = gridNB(r); return g.length ? +(g.reduce((a, p) => a + cl(r, p.est), 0) / g.length).toFixed(2) : null; };
+const floorOf = r => gridNB(r).filter(p => p.flag === 'floor').length;
+const pctUp = q => q.falsePosTrials ? VF.cpUpper(q.falsePos, q.falsePosTrials) : null;
 function geom(r) {
   if (r.pattern === '10-2') return { cx: 0, cy: 0, half: 11, cell: 2, tick: 5 };
   if (r.pattern === 'BS') return { cx: r.eye === 'R' ? 16 : -16, cy: -1.5, half: 10, cell: 2, tick: 5 };
   return { cx: 0, cy: 0, half: 30, cell: 6, tick: 10 };
 }
-// Means over halves of the field (grid points only, floor counted as the floor value).
+// Means over halves of the field (grid points only, blind-spot points excluded, floor counted as the floor value).
 function regionMeans(r) {
-  const out = {}, g = r.points.filter(p => !p.extra && p.est !== null);
+  const out = {}, g = gridNB(r);
   for (const [k, f] of [['all', () => true], ['left', p => p.x < 0], ['right', p => p.x > 0], ['upper', p => p.y > 0], ['lower', p => p.y < 0]]) {
     const q = g.filter(f); out[k] = q.length ? q.reduce((a, p) => a + cl(r, p.est), 0) / q.length : null;
   }
@@ -238,9 +293,10 @@ function mapSvg(r, mode, base, shift) {
   h += `<text x="20" y="14" font-size="10.5" style="fill:var(--dim)">left field</text><text x="${W - 20}" y="14" font-size="10.5" text-anchor="end" style="fill:var(--dim)">right field</text></svg>`;
   return h;
 }
-// Earlier tests that can be compared like for like.
+// Earlier tests that can be compared like for like: same named person, eye and pattern.
 function comparable(r) {
-  return loadHist().filter(h => h.eye === r.eye && h.pattern === r.pattern && h.startedAt < r.startedAt && stratOf(h) !== 'screen' && !!h.simulated === !!r.simulated && h.complete)
+  if (!personOf(r)) return [];   // unassigned tests may be two people: nothing to compare until assigned
+  return loadHist().filter(h => personOf(h) === personOf(r) && h.eye === r.eye && h.pattern === r.pattern && h.startedAt < r.startedAt && stratOf(h) !== 'screen' && !!h.simulated === !!r.simulated && h.complete)
     .sort((a, b) => a.startedAt < b.startedAt ? 1 : -1);
 }
 const sameSetup = (a, b) => a.settings.size === b.settings.size && a.settings.peak === b.settings.peak && String(gammaOf(a)) === String(gammaOf(b));
@@ -249,26 +305,39 @@ function baselineOf(r) { return VF.baseline(r, comparable(r).filter(h => sameSet
 const sgn = (v, dp) => (v > 0.049 ? '+' : v < -0.049 ? '−' : '') + Math.abs(v).toFixed(dp === undefined ? 1 : dp);
 
 function tile(k, v, cls) { return `<div class="tile ${cls || ''}"><div class="k">${k}</div><div class="v">${v}</div></div>`; }
-function rateTile(k, a, b, warnAt, badAt) {
+function rateTile(k, a, b, warnAt, badAt, up) {
   if (!b) return tile(k, '<small>not measured</small>');
-  const p = a / b; return tile(k, `${Math.round(100 * p)}% <small>${a}/${b}</small>`, p >= badAt ? 'bad' : p >= warnAt ? 'warn' : 'ok');
+  const p = a / b, ub = up ? VF.cpUpper(a, b) : null;   // ub: upper end of the 95% Clopper-Pearson interval
+  return tile(k, `${Math.round(100 * p)}% <small>${a}/${b}${ub !== null ? ' · ≤' + Math.round(100 * ub) + '%' : ''}</small>`, p >= badAt ? 'bad' : p >= warnAt ? 'warn' : ub !== null && ub >= warnAt ? '' : 'ok');
+}
+// Notes for records made before these checks existed.
+function notesOf(r) {
+  const n = r.notes.slice(); if (r.version >= 2) return n;
+  const fin = r.points.filter(p => !p.extra && p.est !== null), a = VF.bsOffsetNote(r.eye, r.blindSpot && r.blindSpot.state === 'found' ? r.blindSpot : null, r.bsMap), b = VF.topRowNote(fin, r.pattern, r.floorDb);
+  return n.concat([a, b].filter(Boolean).map(t => t + ' (checked on viewing)'));
+}
+const gName = g => g === 'srgb' ? 'sRGB' : 'gamma ' + g;
+function scaleLine(r) {
+  const sc = r.scale || VF.scaleInfo(r.settings.peak, gammaOf(r));
+  return `Scale limits: the ${r.floorDb} dB floor rests on an assumed ${sc.assumedPeak} cd/m² peak and ${gName(sc.gamma)}, neither measured; 40 dB is ${sc.stepsAt40} and 36 dB ${sc.stepsAt36} display steps above the background, so the top of the scale depends on dithering and panel linearity.`;
 }
 function eyeCard(r, idx) {
   const q = r.reliability;
   const scr = stratOf(r) === 'screen', hist = scr ? [] : comparable(r), base = scr ? null : baselineOf(r), cs = VF.changeStats(r, base), rm = regionMeans(r);
   const grid = r.points.filter(p => !p.extra), cats = k => grid.filter(p => p.cat === k).length, f1 = v => v === null ? '–' : v.toFixed(1);
-  const v = r.xr && r.xr.views && r.xr.views[r.eye];
-  return `<div class="card eye" data-idx="${idx}"><div class="tag">${esc(LABEL)}</div>
+  const v = r.xr && r.xr.views && r.xr.views[r.eye], nbs = grid.filter(p => p.nearBlindSpot).length, ss = r.session, pr = ss && ss.practice, dc = r.displayCheck, hd = r.head;
+  return `<div class="card eye" data-idx="${idx}"><div class="tag">${esc(LABEL)} · dB scale assumes ${esc(r.settings.peak)} cd/m² peak and ${esc(gName(gammaOf(r)))}</div>
   <div class="eyehead"><span class="badge eye${r.eye}">${r.eye === 'R' ? 'Right eye' : 'Left eye'}</span><h3>${esc(fmtDate(r.startedAt))}</h3>${r.simulated ? '<span class="badge sim">simulated</span>' : ''}${r.complete ? '' : '<span class="badge sim">incomplete</span>'}</div>
-  <div class="meta">${r.pattern === 'BS' ? 'blind spot map' : esc(r.pattern)} · Goldmann ${esc(r.settings.size)} · ${scr ? 'screening' : stratOf(r) + ' ZEST'}${gammaOf(r) !== 'srgb' ? ' · gamma ' + gammaOf(r) : ''} · measurable ${r.floorDb}–40 dB at assumed peak ${r.settings.peak} cd/m²</div>
+  <div class="meta">${r.pattern === 'BS' ? 'blind spot map' : esc(r.pattern)} · Goldmann ${esc(r.settings.size)} · ${scr ? 'screening' : stratOf(r) + ' ZEST'}${gammaOf(r) !== 'srgb' ? ' · gamma ' + gammaOf(r) : ''} · measurable ${r.floorDb}–40 dB at assumed peak ${r.settings.peak} cd/m²${esc(r.person ? ' · ' + r.person : ' · no person assigned')}${ss ? ` · eye ${ss.position} of ${ss.order.length} (${ss.order.join(' → ')}${ss.orderChoice === 'auto' ? ', alternating' : ''})` : ''}</div>
   <div class="tiles">
-    ${scr ? tile('Seen', `${cats('seen')} <small>of ${grid.length}</small>`) : tile('Mean sensitivity', `${r.meanSensitivity.toFixed(1)} <small>dB</small>`)}
-    ${scr ? tile('Reduced / not seen', `${cats('relative')} <small>/</small> ${cats('absolute')}`) : tile('Points at floor', `${r.nFloor} <small>of ${grid.length}</small>`)}
+    ${scr ? tile('Seen', `${cats('seen')} <small>of ${grid.length}</small>`) : tile('Mean sensitivity' + (nbs ? ', excl. blind spot' : ''), `${msOf(r).toFixed(1)} <small>dB</small>`)}
+    ${scr ? tile('Reduced / not seen', `${cats('relative')} <small>/</small> ${cats('absolute')}`) : tile('Points at floor' + (nbs ? ', excl. blind spot' : ''), `${floorOf(r)} <small>of ${grid.length - nbs}</small>`)}
     ${cs ? tile('Change vs your baseline', `${sgn(cs.mean)} <small>dB mean · ${base.n} tests</small>`) + tile('General shift', `${sgn(cs.shift)} <small>dB</small>`) + tile('Points locally worse', `${cs.worse} <small>of ${cs.n} · ${cs.better} better</small>`, cs.worse >= 8 ? 'bad' : cs.worse >= 5 ? 'warn' : '') : ''}
     ${r.bsMap ? tile('Blind spot area', `${r.bsMap.areaDeg2} <small>deg² · centre ${r.bsMap.cx}°, ${r.bsMap.cy}°</small>`) : ''}
     ${tile('Duration', `${(r.durationMs / 60000).toFixed(1)} <small>min</small>`)}
     ${r.blindSpot.state === 'found' ? rateTile('Fixation losses', q.fixationLosses, q.fixationTrials, 0.2, 0.33) : tile('Fixation losses', '<small>monitoring off</small>', 'warn')}
-    ${rateTile('False positives', q.falsePos, q.falsePosTrials, 0.15, 0.25)}
+    ${rateTile('False positives', q.falsePos, q.falsePosTrials, 0.15, 0.25, true)}
+    ${q.unprompted !== undefined ? tile('Unprompted presses', `${q.unprompted} <small>${q.unpromptedPerMin === null ? '' : q.unpromptedPerMin.toFixed(1) + '/min'}</small>`) : ''}
     ${rateTile('False negatives', q.falseNeg, q.falseNegTrials, 0.2, 0.33)}
   </div>
   ${cs ? `<p class="fine">Change figures are against your own earlier tests, not an age-matched normal database: they are not the clinic's MD or PSD. General shift is the part of the change shared by the whole field (brightness, fogging, a tired day); a point is locally worse when it dropped beyond that by more than twice its own test-retest SD.</p>` : ''}
@@ -278,15 +347,17 @@ function eyeCard(r, idx) {
     <figure>${mapSvg(r, 'grey')}<figcaption>Greyscale of the same values. Black = not seen at brightest.</figcaption></figure>
     <figure class="diff"></figure>
   </div>
-  ${r.notes.map(n => `<p class="note">${esc(n)}</p>`).join('')}
-  <p class="fine">Mean counts floor points as ${r.floorDb} dB · ${r.presentations} presentations · ${r.nCeil} at ceiling${r.nRetested ? ' · ' + r.nRetested + ' retested' : ''}${r.nExtra ? ' · ' + r.nExtra + ' edge points' : ''}${q.maxHeadSpeed ? ' · peak head speed ' + q.maxHeadSpeed + '°/s' : ''} · ${q.untimely} untimely presses${q.medianRtMs ? ' · median reaction ' + q.medianRtMs + ' ms' : ''}${v ? ` · display field L ${v.left}° R ${v.right}° U ${v.up}° D ${v.down}°, ${v.pxPerDeg} px/deg, foveation ${r.xr.fixedFoveation === null ? 'not settable' : r.xr.fixedFoveation}${v.outside.length ? ', <b>' + v.outside.length + ' points outside display</b>' : ''}` : ''}</p>
-  <div class="actions noprint">Compare with <select class="cmp"><option value="">none</option>${base ? `<option value="baseline">my baseline · ${base.n} earlier tests</option><option value="baselocal">my baseline, general shift removed</option>` : ''}${hist.map(b => `<option value="${esc(b.startedAt)}">${esc(fmtDate(b.startedAt))} · ${b.meanSensitivity} dB${sameSetup(b, r) ? '' : ' · different settings'}</option>`).join('')}</select>
+  ${r.person || r.simulated ? '' : '<p class="note">No person assigned: this test is not compared with any other until it is assigned (History, person column).</p>'}
+  ${notesOf(r).map(n => `<p class="note">${esc(n)}</p>`).join('')}
+  <p class="fine">${scr ? '' : scaleLine(r) + ' '}${nbs ? `Mean and floor count leave out the ${nbs} grid points at the physiological blind spot (±15°, ±3°); the maps show them. ` : ''}${q.falsePosTrials ? 'False positives: ≤ is the upper end of the 95% Clopper-Pearson interval. ' : ''}${q.unprompted !== undefined ? 'Unprompted presses: presses with no stimulus, between trials or after the response window. ' : ''}</p>
+  <p class="fine">Mean counts floor points as ${r.floorDb} dB · ${r.presentations} presentations · ${r.nCeil} at ceiling${r.nRetested ? ' · ' + r.nRetested + ' retested' : ''}${r.nExtra ? ' · ' + r.nExtra + ' edge points' : ''}${q.maxHeadSpeed ? ' · peak head speed ' + q.maxHeadSpeed + '°/s' : ''} · ${q.untimely} untimely presses${q.medianRtMs ? ' · median reaction ' + q.medianRtMs + ' ms' : ''}${hd ? ` · head roll ${hd.rollDeg}° (SD ${hd.rollSd}), pitch ${hd.pitchDeg}°` : ''}${r.ipdMm ? ` · IPD ${r.ipdMm} mm` : ''}${pr ? ` · practice (${pr.eye}) ${pr.seen}/${pr.n} seen${pr.falsePosTrials ? ', blank pressed ' + pr.falsePos + '/' + pr.falsePosTrials : ''}` : ''}${dc ? ` · display check ${esc(new Date(dc.at).toLocaleDateString())}: ${dc.agree ? gName(dc.gamma) : 'levels disagree'}` : ''}${r.trialLogDropped ? ' · trial log dropped (storage cap)' : ''}${v ? ` · display field L ${v.left}° R ${v.right}° U ${v.up}° D ${v.down}°, ${v.pxPerDeg} px/deg, foveation ${r.xr.fixedFoveation === null ? 'not settable' : r.xr.fixedFoveation}${v.outside.length ? ', <b>' + v.outside.length + ' points outside display</b>' : ''}` : ''}</p>
+  <div class="actions noprint">Compare with <select class="cmp"><option value="">none</option>${base ? `<option value="baseline">my baseline · ${base.n} earlier tests</option><option value="baselocal">my baseline, general shift removed</option>` : ''}${hist.map(b => `<option value="${esc(b.startedAt)}">${esc(fmtDate(b.startedAt))} · ${msOf(b)} dB${sameSetup(b, r) ? '' : ' · different settings'}</option>`).join('')}</select>
   <span class="sp"></span><button class="xjson">Export JSON</button><button class="xcsv">Export CSV</button></div></div>`;
 }
 
 let current = [];
 function csvOf(r) {
-  const rows = ['# ' + LABEL, '# ' + JSON.stringify({ eye: r.eye, pattern: r.pattern, startedAt: r.startedAt, settings: r.settings, floorDb: r.floorDb, reliability: r.reliability, blindSpot: r.blindSpot }),
+  const rows = ['# ' + LABEL, '# ' + JSON.stringify({ person: personOf(r), session: r.session ? { id: r.session.id, order: r.session.order, position: r.session.position } : null, eye: r.eye, pattern: r.pattern, startedAt: r.startedAt, settings: r.settings, floorDb: r.floorDb, reliability: r.reliability, blindSpot: r.blindSpot }),
                 'eye,x_deg,y_deg,nominal_dB,flag,presentations,posterior_sd,near_blind_spot,edge_point,first_estimate,retest_estimate,category'];
   const cs = VF.changeStats(r, baselineOf(r)); if (cs) rows.splice(2, 0, '# vs_own_baseline ' + JSON.stringify({ meanChange: +cs.mean.toFixed(2), generalShift: +cs.shift.toFixed(2), localMean: +cs.localMean.toFixed(2), pointsLocallyWorse: cs.worse, pointsLocallyBetter: cs.better, n: cs.n }));
   for (const p of r.points) rows.push([r.eye, p.x, p.y, p.est, p.flag, p.n, p.sd, p.nearBlindSpot ? 1 : 0, p.extra ? 1 : 0, p.retest ? p.retest[0] : '', p.retest ? p.retest[1] : '', p.cat || ''].join(','));
@@ -350,37 +421,54 @@ function slopeFig(h, eye, pattern) {
   return `<figure>${mapSvg(last, 'custom', m)}<figcaption>${eye === 'R' ? 'Right' : 'Left'} eye: trend at each point over ${n} tests, dB per ${perYear ? 'year' : 'test'}. Coloured where the fitted change is at least 3 dB and clear of the scatter.</figcaption></figure>`;
 }
 function renderHist() {
-  const h = loadHist().sort((a, b) => a.startedAt < b.startedAt ? 1 : -1);
+  const all = loadHist().sort((a, b) => a.startedAt < b.startedAt ? 1 : -1), hp = $('histPerson'), ppl = people(), nUn = all.filter(r => !r.person).length;
+  const opts = ppl.map(n => [n, n]).concat(nUn ? [['', `unassigned (${nUn})`]] : []), want = hp.dataset.v !== undefined ? hp.dataset.v : $('person').value;
+  hp.innerHTML = opts.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('');
+  if (opts.some(o => o[0] === want)) hp.value = want;
+  $('histWho').style.display = all.length ? '' : 'none';
+  const used = JSON.stringify(all).length; $('storeUse').textContent = `· stored ${(used / 1e6).toFixed(2)} of ${(STORE_CAP / 1e6).toFixed(1)} M characters`;
+  const who = hp.value || null, h = all.filter(r => personOf(r) === who);   // one person at a time: trends never mix people
   const pats = [...new Set(h.map(r => r.pattern))], ps = $('trendPattern'), keep = ps.value;
   ps.innerHTML = pats.map(p => `<option value="${esc(p)}">${p === 'BS' ? 'blind spot' : esc(p)}</option>`).join('');
   if (pats.includes(keep)) ps.value = keep;
-  document.querySelector('.histctl').style.display = h.length > 1 ? '' : 'none';
-  $('trend').innerHTML = trendSvg(h, $('trendMetric').value, ps.value);
-  $('slopes').innerHTML = slopeFig(h, 'R', ps.value) + slopeFig(h, 'L', ps.value);
-  $('hist').innerHTML = h.length ? '<table class="hist">' + h.map(r => `<tr><td>${esc(fmtDate(r.startedAt))}</td><td><span class="badge eye${r.eye}">${r.eye}</span></td><td>${r.pattern === 'BS' ? 'blind spot' : esc(r.pattern)} · ${esc(r.settings.size)}${stratOf(r) === 'screen' ? ' · screening' : ''}</td><td>${r.meanSensitivity} dB</td><td>${r.nFloor} at floor</td><td>${r.simulated ? '<span class="badge sim">simulated</span>' : ''}${r.complete ? '' : ' <span class="badge sim">incomplete</span>'}</td><td><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="view">View</button><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="del ghost" aria-label="Delete">✕</button></td></tr>`).join('') + '</table>' : '<p class="empty">No stored tests yet. Results appear here after each run.</p>';
+  $('histTrend').style.display = h.length > 1 && who ? '' : 'none';
+  $('trend').innerHTML = who ? trendSvg(h, $('trendMetric').value, ps.value) : '<p class="fine">Unassigned tests may come from more than one person, so they get no trend. Assign each to a person in the table.</p>';
+  $('slopes').innerHTML = who ? slopeFig(h, 'R', ps.value) + slopeFig(h, 'L', ps.value) : '';
+  $('hist').innerHTML = h.length ? '<table class="hist">' + h.map(r => `<tr><td>${esc(fmtDate(r.startedAt))}</td><td><span class="badge eye${r.eye}">${r.eye}</span></td><td>${r.pattern === 'BS' ? 'blind spot' : esc(r.pattern)} · ${esc(r.settings.size)}${stratOf(r) === 'screen' ? ' · screening' : ''}</td><td>${msOf(r)} dB</td><td>${floorOf(r)} at floor</td><td><select class="asg" data-s="${esc(r.startedAt)}" data-e="${r.eye}" aria-label="Person"><option value="">unassigned</option>${ppl.map(n => `<option value="${esc(n)}"${n === r.person ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></td><td>${r.simulated ? '<span class="badge sim">simulated</span>' : ''}${r.complete ? '' : ' <span class="badge sim">incomplete</span>'}</td><td><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="view">View</button><button data-s="${esc(r.startedAt)}" data-e="${r.eye}" class="del ghost" aria-label="Delete">✕</button></td></tr>`).join('') + '</table>' : '<p class="empty">No stored tests yet. Results appear here after each run.</p>';
   $('hist').querySelectorAll('.view').forEach(b => b.onclick = () => showResults(loadHist().filter(r => r.startedAt === b.dataset.s && r.eye === b.dataset.e), true));
+  $('hist').querySelectorAll('.asg').forEach(b => b.onchange = () => {   // assign or reassign one test; never done automatically
+    const v = b.value || null, all2 = loadHist(), r = all2.find(q => q.startedAt === b.dataset.s && q.eye === b.dataset.e);
+    if (!r || !confirm(`Assign the ${r.eye === 'R' ? 'right' : 'left'} eye test of ${fmtDate(r.startedAt)} to ${v || 'nobody (unassigned)'}?`)) { b.value = (r && r.person) || ''; return; }
+    r.person = v; saveHist(all2); renderHist(); showOrder();
+  });
   $('hist').querySelectorAll('.del').forEach(b => b.onclick = () => { if (confirm('Delete this stored test?')) { saveHist(loadHist().filter(r => !(r.startedAt === b.dataset.s && r.eye === b.dataset.e))); renderHist(); } });
 }
+function lastCheck() { try { return JSON.parse(localStorage.getItem(CKEY) || 'null'); } catch (e) { return null; } }
 function finishRun(results, xrInfo, scroll) {
-  results.forEach(r => { r.xr = xrInfo || null; });
+  const dc = lastCheck();
+  results.forEach(r => { r.xr = xrInfo || null; r.displayCheck = dc; });
   const keep = results.filter(r => r.points.some(p => p.est !== null));
-  if (keep.length) { const h = loadHist(); keep.forEach(r => h.push(Object.assign({}, r, { trials: undefined }))); saveHist(h); }   // per-trial log is in the export only
-  showResults(keep, scroll !== false); renderHist();
+  if (keep.length) { const h = loadHist(); keep.forEach(r => h.push(storable(r))); saveHist(h); }
+  showResults(keep, scroll !== false); $('histPerson').dataset.v = $('person').value; renderHist(); showOrder();
   if (xrInfo && xrInfo.error) $('err').textContent = 'Rendering error: ' + xrInfo.error;
 }
 
-$('go').onclick = () => { $('err').textContent = ''; rememberSettings(); VFXR.run(settingsFromForm(), finishRun, e => { $('err').textContent = e.message || String(e); }); };
+$('go').onclick = () => { $('err').textContent = ''; if (!$('person').value) { $('err').textContent = 'Choose or add the person being tested first (Person, above).'; return; } rememberSettings(); VFXR.run(settingsFromForm(), finishRun, e => { $('err').textContent = e.message || String(e); }); };
 function demo(scroll) {
   const s = settingsFromForm(), kind = $('demoKind').value;
   const out = s.eyes.map(eye => {
     const f = (x, y) => VF.inBlindSpot(x, y, eye, kind === 'bigbs' ? 8 : 2.75, kind === 'bigbs' ? 10 : 3.75) ? -100 : kind === 'hemi' && x > 0 ? -100 : 32 - 0.25 * Math.hypot(x, y);
     const r = VF.runVirtual(new VF.EyeTest(Object.assign({}, s, { eye })), VF.makeObserver(f, { fnr: 0.01 }));
-    r.simulated = true; return r;
+    r.simulated = true; r.person = s.person; return r;
   });
   finishRun(out, null, scroll);
 }
 $('demo').onclick = () => demo(true);
 $('trendMetric').onchange = renderHist; $('trendPattern').onchange = renderHist;
+$('histPerson').onchange = () => { $('histPerson').dataset.v = $('histPerson').value; renderHist(); };
+$('person').onchange = () => { rememberSettings(); showOrder(); $('histPerson').dataset.v = $('person').value; renderHist(); };
+document.querySelectorAll('input[name=eyes]').forEach(el => el.onchange = showOrder);
+$('newPerson').onclick = () => { const n = (prompt('Name for the new person') || '').trim().slice(0, 40); if (!n) return; addPerson(n); fillPeople(n); $('person').onchange(); };
 const CKEY = 'vfq.displaycheck.v1';
 function showCal() { try { const c = JSON.parse(localStorage.getItem(CKEY) || 'null'); if (c) $('calres').textContent = `Last check ${new Date(c.at).toLocaleDateString()}: ` + (c.agree ? (c.gamma === 'srgb' ? 'matches sRGB at all three levels.' : `matches gamma ${c.gamma} at all three levels; setting applied.`) : `levels disagree (${c.picks.map(g => g === 'srgb' ? 'sRGB' : g).join(', ')}): the display is not a clean power law or alternate frames are not averaged linearly. Treat dB values as rough.`) + (c.frameHz ? ` Ran at ${c.frameHz} Hz, ${c.droppedPct}% of frames late.` : ''); } catch (e) { /* ignore */ } }
 $('cal').onclick = () => { $('err').textContent = ''; VFXR.calibrate((c, info) => {
@@ -396,11 +484,11 @@ $('imp').onchange = async (ev) => {
   try {
     let d = JSON.parse(await ev.target.files[0].text()); if (!Array.isArray(d)) d = [d];
     const h = loadHist();
-    for (const r of d) if (r && r.points && r.eye && r.startedAt && !h.some(q => q.startedAt === r.startedAt && q.eye === r.eye)) h.push(Object.assign({}, r, { trials: undefined }));
+    for (const r of d) if (r && r.points && r.eye && r.startedAt && !h.some(q => q.startedAt === r.startedAt && q.eye === r.eye)) h.push(storable(r));   // keeps person, session and trial log
     saveHist(h); renderHist();
   } catch (e) { $('err').textContent = 'Import failed: ' + e.message; }
 };
-restoreSettings();
+fillPeople(); restoreSettings(); showOrder();
 if (!navigator.xr) { $('go').disabled = true; $('cal').disabled = true; $('err').textContent = 'WebXR is not available in this browser. Open this page in the Quest browser.'; }
 renderHist();
 if (location.hash.startsWith('#demo=')) { $('demoKind').value = location.hash.slice(6); demo(false); const c = document.querySelector('.cmp'); if (c && c.options.length > 1) { c.selectedIndex = 1; c.onchange({ target: c }); } }

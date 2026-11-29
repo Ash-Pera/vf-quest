@@ -71,8 +71,8 @@ const calPicks = new Promise(res => {
   VFXR.calibrate((r, info) => res({ picks: r.picks, agree: r.agree, gamma: r.gamma, calError: info.error }), e => res('CALERROR ' + e));
 });
 calPicks.then(cal => { n = 0; lastId = undefined; VFXR.lastOut = null;
-VFXR.run({ pattern: '30-2', fast: true, practice: true, seed: 3 }, (results, info) => {
-  const sum = results.map(r => ({ eye: r.eye, complete: r.complete, pres: r.presentations, floor: r.nFloor, ms: r.meanSensitivity, bs: r.blindSpot, rel: r.reliability, retested: r.nRetested, extra: r.nExtra, notes: r.notes,
+VFXR.run({ pattern: '30-2', fast: true, practice: true, seed: 3, person: 'mock', eyes: ['L', 'R'], orderChoice: 'manual' }, (results, info) => {
+  const sum = results.map(r => ({ eye: r.eye, complete: r.complete, pres: r.presentations, floor: r.nFloor, ms: r.meanSensitivity, bs: r.blindSpot, rel: r.reliability, retested: r.nRetested, extra: r.nExtra, notes: r.notes, person: r.person, session: r.session && { order: r.session.order, position: r.session.position, practice: r.session.practice && [r.session.practice.eye, r.session.practice.seen, r.session.practice.n, r.session.practice.trialLog.rows.length] }, head: r.head, ipdMm: r.ipdMm, logRows: r.trials.length,
     rightFloor: r.points.filter(p => p.x > 0 && p.flag === 'floor').length, leftFloor: r.points.filter(p => p.x < 0 && p.flag === 'floor').length }));
   document.getElementById('out').textContent = 'MOCKDONE ' + JSON.stringify({ cal, sum, info, glErr, checks, wrongEye, noStim, dimSeen, maxPosErrPx: +maxPosErr.toFixed(2) }, null, 1);
 }, e => { document.getElementById('out').textContent = 'MOCKERROR ' + (e.stack || e); }); });
